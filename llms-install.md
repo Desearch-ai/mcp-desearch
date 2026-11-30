@@ -47,7 +47,10 @@ Requires Node.js v20.18.1 or higher. The npm package is `desearch-mcp-server` an
 
 Version 0.12.0 exposes 51 tools: `search`, `fetch`, `ai-search`, `x-search`, `web-search`, `search-api`, `web-links-search`, `extract`, `web-crawl`, `x-links-search`, `x-posts-by-urls`, `x-post-by-id`, `x-posts-by-user`, `x-post-retweeters`, `x-user-posts`, `x-user-replies`, `x-post-replies`, `x-trends`, `tiktok`, `facebook`, `instagram`, `youtube`, `reddit`, `threads`, `people-search`, `people-search-status`, `people-search-pause`, `people-search-resume`, `people-search-cancel`, `people-search-tasks`, `people-profiles`, `people-search-export`, `company-search`, `company-enrich`, `company-search-status`, `company-search-pause`, `company-search-resume`, `company-search-cancel`, `company-search-tasks`, `monitor-create`, `monitor-estimate`, `monitor-list`, `monitor-get`, `monitor-update`, `monitor-delete`, `monitor-trigger`, `monitor-runs`, `monitor-run`, `monitor-items`, `monitor-webhook-test`, `monitor-webhook-rotate-secret`.
 
-Run one `web-search` call (for example `{"query": "desearch"}`) and confirm it returns results. Listing tools works without a key, so a successful connection alone does not prove the key is set. If a tool call fails with HTTP 401, the key is missing. If the tool returns an error that mentions HTTP 403, the key is not valid.
+Run one `web-search` call (for example `{"query": "desearch"}`) and confirm it returns results. What a missing or wrong key looks like depends on the transport:
+
+- Hosted server (`https://mcp.desearch.ai/mcp`): listing tools works without a key, so a successful connection alone does not prove the key is set. A tool call without a key is refused with HTTP 401 (the client may offer an OAuth sign-in instead). If the tool returns an error that mentions HTTP 403, the key is not valid.
+- Local server (`npx -y desearch-mcp-server@latest`): without `DESEARCH_API_KEY` the server does not start (it exits with `DESEARCH_API_KEY environment variable is required`), so the client shows a failed or closed connection. If the tool returns an error that mentions HTTP 403, the key is not valid.
 
 Do not use `people-search`, `company-search`, or `company-enrich` to check the install: each starts a paid job billed to the user's Desearch balance.
 
