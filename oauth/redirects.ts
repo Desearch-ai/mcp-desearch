@@ -19,6 +19,10 @@ const EXACT_REDIRECTS = new Set([
     // only: a pattern over script.google.com would let any Apps Script project
     // register as a Desearch client.
     "https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback",
+    // MCPBundles Studio "Connect Desearch" (DCR from api.mcpbundles.com). Exact
+    // callback seen on 2026-11-30 in our /register reject log; any other
+    // MCPBundles callback id stays rejected.
+    "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8",
 ]);
 
 const CHATGPT_CALLBACK_ID = /^\/connector\/oauth\/[A-Za-z0-9._~-]{1,200}$/;

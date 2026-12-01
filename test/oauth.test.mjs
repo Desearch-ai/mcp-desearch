@@ -1150,6 +1150,73 @@ test("Workspace add-on Apps Script callback is allowed for its exact script ID o
     }
 });
 
+const MCPBUNDLES_CALLBACK = "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8";
+
+test("MCPBundles callback is allowed for its exact callback id only", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const client = await register(server.port, MCPBUNDLES_CALLBACK);
+            assert.equal(client.token_endpoint_auth_method, "none");
+            assert.deepEqual(client.redirect_uris, [MCPBUNDLES_CALLBACK]);
+
+            const { challenge } = pkce();
+            const authorizeUrl = (redirectUri) => {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: client.client_id,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "mcpbundles",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                return url;
+            };
+            const page = await fetch(authorizeUrl(MCPBUNDLES_CALLBACK));
+            assert.equal(page.status, 200);
+            assert.match(
+                page.headers.get("content-security-policy") ?? "",
+                /form-action 'self' https:\/\/api\.mcpbundles\.com(?:;|$)/
+            );
+            await page.text();
+
+            const path = "/oauth/callback/desearch-60432bc8";
+            const rejected = [
+                "https://api.mcpbundles.com/oauth/callback/desearch-60432bc9",
+                "https://api.mcpbundles.com/oauth/callback/other-60432bc8",
+                "https://api.mcpbundles.com/oauth/callback/DESEARCH-60432BC8",
+                "https://api.mcpbundles.com/oauth/callback/",
+                `${MCPBUNDLES_CALLBACK}?x=1`,
+                `${MCPBUNDLES_CALLBACK}#frag`,
+                `${MCPBUNDLES_CALLBACK}/`,
+                `http://api.mcpbundles.com${path}`,
+                `https://api.mcpbundles.com.evil.example${path}`,
+                `https://www.mcpbundles.com${path}`,
+                `https://evil.example${path}`,
+            ];
+            for (const redirectUri of rejected) {
+                const response = await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ redirect_uris: [redirectUri], client_name: "probe" }),
+                });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
+                const authorize = await fetch(authorizeUrl(redirectUri));
+                assert.equal(authorize.status, 400, redirectUri);
+                await authorize.text();
+            }
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
 test("authorize CSP allows the platform hop only for ChatGPT callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
