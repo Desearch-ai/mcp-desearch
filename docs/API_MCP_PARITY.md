@@ -1,6 +1,6 @@
 # Desearch API ↔ MCP parity
 
-Version 0.12.0 exposes 51 tools.
+Version 0.13.0 exposes 52 tools.
 
 The product rule is that every public Desearch API / SDK method is exposed as an MCP tool. This file is the inventory for that work. It tracks `desearch-js` **1.5.0** (current) against the MCP server. HTTP paths are the ones the SDK calls on `https://api.desearch.ai`.
 
@@ -19,6 +19,7 @@ Auth is unchanged: stdio reads `DESEARCH_API_KEY`; Streamable HTTP builds one cl
 | Full API coverage | `search-api` (`POST /search`), `tiktok`, `facebook`, `instagram` (the 19 social routes), `people-search-export` (both People Search `/export` routes) | Done in 0.7.0. These routes are not in `desearch-js` 1.5, so the tools call them directly (`desearch-api.ts`). |
 | YouTube, Reddit, Threads | `youtube`, `reddit`, `threads` (the 16 routes tagged YouTube Search, Reddit Search, and Threads Search) | Done in 0.8.0. Not in `desearch-js` 1.5; same direct calls and `action` pattern as `tiktok`. The routes are live on `api.desearch.ai`. |
 | Monitors | `monitor-create`, `monitor-estimate`, `monitor-list`, `monitor-get`, `monitor-update`, `monitor-delete`, `monitor-trigger`, `monitor-runs`, `monitor-run`, `monitor-items`, `monitor-webhook-test`, `monitor-webhook-rotate-secret` (the 12 `/desearch/monitors` routes) | Done in 0.12.0. Not in `desearch-js` 1.5; direct calls (`monitors.ts`). On `api-dev.desearch.ai` since 2026-11-03; the `tiktok` source and watched accounts come with desearch-public-api #635, and the `instagram`, `facebook`, and `meta_ads` sources, Threads accounts, and `webhook.last_delivery` with #644 (on `api-dev` since 2026-11-04), each with its console migration. Merge after Monitors is live on `api.desearch.ai`. |
+| Balance | `balance` (`GET /desearch/balance`) | Done in 0.13.0. Free. Not in `desearch-js` 1.5; called directly like the Monitors routes. Merge after the route is live on `api.desearch.ai` (desearch-public-api `docs/balance.md`). |
 
 Phase 4 covers the remaining public `desearch-js` 1.5 methods. Every method in the table below has an MCP tool. The intentional gap is `latestTweets`: desearch-js 1.0.1 called `GET /twitter/latest`, and 1.5 removed that method, so there is no MCP tool for it. `web-crawl` stays even though the SDK deprecates `webCrawl` in favor of `extract`.
 
@@ -172,6 +173,12 @@ Monitors are not in `desearch-js` 1.5. `monitors.ts` calls the `/desearch/monito
 | `POST /desearch/monitors/{monitor_id}/webhook/rotate-secret` | `monitor-webhook-rotate-secret` | No | Returns `{ webhook_secret }` plus a `next` hint. 400 when the monitor has no webhook. |
 
 Monitor tools reject unknown arguments (including the API's nested `options` and `webhook`), like the People and Company tools.
+
+## Balance route
+
+| API route | MCP tool | Billed | Notes |
+| --- | --- | --- | --- |
+| `GET /desearch/balance` | `balance` | No | No arguments (unknown ones are refused). Returns `{ balance_usd, currency }` as the API sent it: the settled balance minus charges from about the last minute, rounded down, never below 0. 503 when the API cannot read the balance (never a false 0). |
 
 ## Link fields vs billing fields
 
