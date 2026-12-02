@@ -164,6 +164,14 @@ export async function registerClient(request: Request): Promise<Response> {
     const record = body as Record<string, unknown>;
     const redirects = record.redirect_uris;
     if (!Array.isArray(redirects) || redirects.length === 0 || redirects.length > 10) {
+        if (Array.isArray(redirects) && redirects.length > 10) {
+            // Bounded to 10 entries: list the callbacks we would not allow first.
+            const notAllowed = redirects.filter((entry) => typeof entry !== "string" || !isAllowedRedirectUri(entry));
+            const allowed = redirects.filter((entry) => typeof entry === "string" && isAllowedRedirectUri(entry));
+            logRejectedRedirects("register", "too_many", [...notAllowed, ...allowed]);
+        } else {
+            logRejectedRedirects("register", "missing", []);
+        }
         return oauthError(400, "invalid_redirect_uri", "redirect_uris must list 1 to 10 callback URLs.");
     }
     const redirectUris: string[] = [];
@@ -256,6 +264,11 @@ async function authorizeContext(
     query: AuthorizeQuery
 ): Promise<{ client: ClientRecord; fields: AuthorizePageFields } | Response> {
     if (!query.clientId || !query.redirectUri) {
+        if (query.redirectUri) {
+            logRejectedRedirects("authorize", "not_registered", [query.redirectUri]);
+        } else {
+            logRejectedRedirects("authorize", "missing", []);
+        }
         return htmlResponse(400, messagePage("Connect Desearch", "This sign-in link is missing a client or callback."));
     }
     if (!isAllowedRedirectUri(query.redirectUri)) {

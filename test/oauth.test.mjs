@@ -1382,6 +1382,153 @@ test("rejected callbacks are logged with origin and path only", async () => {
     }
 });
 
+test("callbacks that are not HTTP(S) URLs are logged as fixed markers, never raw text", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    const warnings = captureWarnings();
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const register400 = await fetch(`${origin}/register`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    redirect_uris: [
+                        "SECRET_RAW not a url",
+                        "cursor://SECRET_HOST/cb?SECRET_Q",
+                        "javascript:alert(SECRET_JS)",
+                        "data:text/html,SECRET_DATA",
+                        "https://",
+                        null,
+                    ],
+                }),
+            });
+            assert.equal(register400.status, 400);
+            assert.equal((await register400.json()).error, "invalid_redirect_uri");
+
+            const client = await register(server.port, MCPBUNDLES_CALLBACK);
+            for (const redirectUri of ["SECRET_RAW2 not a url", "mailto:SECRET_MAIL@example.com"]) {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: client.client_id,
+                    redirect_uri: redirectUri,
+                    code_challenge: pkce().challenge,
+                    code_challenge_method: "S256",
+                    state: "s",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                const response = await fetch(url);
+                assert.equal(response.status, 400, redirectUri);
+                await response.text();
+            }
+
+            assert.deepEqual(warnings.rejectLogs(), [
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "register",
+                    reason: "not_allowed",
+                    rejected: [
+                        "<unparsable>",
+                        "<unsupported scheme>",
+                        "<unsupported scheme>",
+                        "<unsupported scheme>",
+                        "<unparsable>",
+                        "<not a string>",
+                    ],
+                },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_allowed",
+                    rejected: ["<unparsable>"],
+                },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_allowed",
+                    rejected: ["<unsupported scheme>"],
+                },
+            ]);
+            assert.equal(/SECRET_/.test(warnings.lines.join("\n")), false);
+        });
+    } finally {
+        warnings.restore();
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("early callback 400s at /register and /authorize write one bounded event each", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    const warnings = captureWarnings();
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const post = async (body) => {
+                const response = await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+                assert.equal(response.status, 400, JSON.stringify(body).slice(0, 80));
+                assert.equal((await response.json()).error, "invalid_redirect_uri");
+            };
+            const allowedEleven = Array.from(
+                { length: 11 },
+                (_, i) => `https://api.mcpbundles.com/oauth/callback/desearch-0000000${i.toString(16)}`
+            );
+            const bad = "https://new-directory.example/oauth/cb?SECRET_Q=1";
+
+            await post({ redirect_uris: [] });
+            await post({ client_name: "SECRET_NAME" });
+            await post({ redirect_uris: "SECRET_STRING" });
+            await post({ redirect_uris: [...allowedEleven.slice(0, 10), bad] });
+            await post({ redirect_uris: allowedEleven });
+
+            const authorize = async (params) => {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams(params).toString();
+                const response = await fetch(url);
+                assert.equal(response.status, 400, JSON.stringify(params));
+                assert.match(await response.text(), /missing a client or callback/);
+            };
+            await authorize({ response_type: "code", client_id: "SECRET_CLIENT", state: "SECRET_STATE" });
+            await authorize({ response_type: "code", redirect_uri: `${MCPBUNDLES_CALLBACK}?SECRET_Q2=1` });
+
+            const logs = warnings.rejectLogs();
+            assert.deepEqual(logs, [
+                { event: "oauth_redirect_rejected", stage: "register", reason: "missing", rejected: ["<none>"] },
+                { event: "oauth_redirect_rejected", stage: "register", reason: "missing", rejected: ["<none>"] },
+                { event: "oauth_redirect_rejected", stage: "register", reason: "missing", rejected: ["<none>"] },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "register",
+                    reason: "too_many",
+                    rejected: ["https://new-directory.example/oauth/cb", ...allowedEleven.slice(0, 9)],
+                },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "register",
+                    reason: "too_many",
+                    rejected: allowedEleven.slice(0, 10),
+                },
+                { event: "oauth_redirect_rejected", stage: "authorize", reason: "missing", rejected: ["<none>"] },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_registered",
+                    rejected: [MCPBUNDLES_CALLBACK],
+                },
+            ]);
+            assert.equal(/SECRET_/.test(warnings.lines.join("\n")), false);
+        });
+    } finally {
+        warnings.restore();
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
 test("authorize CSP allows the platform hop only for ChatGPT callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
