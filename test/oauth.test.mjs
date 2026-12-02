@@ -1151,19 +1151,130 @@ test("Workspace add-on Apps Script callback is allowed for its exact script ID o
 });
 
 const MCPBUNDLES_CALLBACK = "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8";
+const MCPBUNDLES_OTHER_CALLBACK = "https://api.mcpbundles.com/oauth/callback/desearch-0a1b2c3d";
+const MCPBUNDLES_PATH = "/oauth/callback/desearch-60432bc8";
+const MCPBUNDLES_REJECTED = [
+    "https://api.mcpbundles.com/oauth/callback/desearch-60432BC8",
+    "https://api.mcpbundles.com/oauth/callback/DESEARCH-60432bc8",
+    "https://api.mcpbundles.com/oauth/callback/desearch-60432bc",
+    "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8a",
+    "https://api.mcpbundles.com/oauth/callback/desearch-60432bg8",
+    "https://api.mcpbundles.com/oauth/callback/desearch-",
+    "https://api.mcpbundles.com/oauth/callback/other-60432bc8",
+    "https://api.mcpbundles.com/oauth/callback/",
+    `${MCPBUNDLES_CALLBACK}/`,
+    `${MCPBUNDLES_CALLBACK}/extra`,
+    "https://api.mcpbundles.com/extra/oauth/callback/desearch-60432bc8",
+    "https://api.mcpbundles.com/oauth/callback/x/../desearch-60432bc8",
+    "https://api.mcpbundles.com/oauth/callback/desearch%2D60432bc8",
+    `${MCPBUNDLES_CALLBACK}?x=1`,
+    `${MCPBUNDLES_CALLBACK}?`,
+    `${MCPBUNDLES_CALLBACK}#frag`,
+    `${MCPBUNDLES_CALLBACK}#`,
+    `https://www.mcpbundles.com${MCPBUNDLES_PATH}`,
+    `https://mcpbundles.com${MCPBUNDLES_PATH}`,
+    `https://api.mcpbundles.com.evil.com${MCPBUNDLES_PATH}`,
+    `https://evil.api.mcpbundles.com${MCPBUNDLES_PATH}`,
+    `https://API.mcpbundles.com${MCPBUNDLES_PATH}`,
+    `http://api.mcpbundles.com${MCPBUNDLES_PATH}`,
+    `https://api.mcpbundles.com:8443${MCPBUNDLES_PATH}`,
+    `https://api.mcpbundles.com:443${MCPBUNDLES_PATH}`,
+    `https://user@api.mcpbundles.com${MCPBUNDLES_PATH}`,
+    `https://evil.example${MCPBUNDLES_PATH}`,
+];
 
-test("MCPBundles callback is allowed for its exact callback id only", async () => {
+function captureWarnings() {
+    const lines = [];
+    const originalWarn = console.warn;
+    console.warn = (message) => {
+        lines.push(String(message));
+    };
+    return {
+        lines,
+        rejectLogs: () =>
+            lines
+                .filter((line) => line.includes("oauth_redirect_rejected"))
+                .map((line) => JSON.parse(line)),
+        restore: () => {
+            console.warn = originalWarn;
+        },
+    };
+}
+
+test("MCPBundles callback rule accepts any lower-case 8-hex desearch id on api.mcpbundles.com", async () => {
     const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
     process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    const warnings = captureWarnings();
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const { challenge } = pkce();
+            const authorizeUrl = (clientId, redirectUri) => {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: clientId,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "mcpbundles",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                return url;
+            };
+
+            for (const callback of [MCPBUNDLES_CALLBACK, MCPBUNDLES_OTHER_CALLBACK]) {
+                const client = await register(server.port, callback);
+                assert.equal(client.token_endpoint_auth_method, "none");
+                assert.deepEqual(client.redirect_uris, [callback]);
+                const page = await fetch(authorizeUrl(client.client_id, callback));
+                assert.equal(page.status, 200, callback);
+                assert.match(
+                    page.headers.get("content-security-policy") ?? "",
+                    /form-action 'self' https:\/\/api\.mcpbundles\.com(?:;|$)/
+                );
+                await page.text();
+            }
+            assert.deepEqual(warnings.rejectLogs(), []);
+
+            // A client registered for one id cannot use another allowed id:
+            // the callback at /authorize must equal the registered one.
+            const client = await register(server.port, MCPBUNDLES_CALLBACK);
+            const crossed = await fetch(authorizeUrl(client.client_id, MCPBUNDLES_OTHER_CALLBACK));
+            assert.equal(crossed.status, 400);
+            assert.match(await crossed.text(), /not registered for that callback/);
+            assert.deepEqual(warnings.rejectLogs(), [
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_registered",
+                    rejected: [MCPBUNDLES_OTHER_CALLBACK],
+                },
+            ]);
+        });
+    } finally {
+        warnings.restore();
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("MCPBundles callback rule rejects every other shape at /register and /authorize", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "200";
     try {
         await withServer(async (server) => {
             const origin = `http://127.0.0.1:${server.port}`;
             const client = await register(server.port, MCPBUNDLES_CALLBACK);
-            assert.equal(client.token_endpoint_auth_method, "none");
-            assert.deepEqual(client.redirect_uris, [MCPBUNDLES_CALLBACK]);
-
             const { challenge } = pkce();
-            const authorizeUrl = (redirectUri) => {
+            for (const redirectUri of MCPBUNDLES_REJECTED) {
+                const response = await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ redirect_uris: [redirectUri], client_name: "probe" }),
+                });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
                 const url = new URL(`${origin}/authorize`);
                 url.search = new URLSearchParams({
                     response_type: "code",
@@ -1174,45 +1285,99 @@ test("MCPBundles callback is allowed for its exact callback id only", async () =
                     state: "mcpbundles",
                     resource: `${origin}/mcp`,
                 }).toString();
-                return url;
-            };
-            const page = await fetch(authorizeUrl(MCPBUNDLES_CALLBACK));
-            assert.equal(page.status, 200);
-            assert.match(
-                page.headers.get("content-security-policy") ?? "",
-                /form-action 'self' https:\/\/api\.mcpbundles\.com(?:;|$)/
-            );
-            await page.text();
-
-            const path = "/oauth/callback/desearch-60432bc8";
-            const rejected = [
-                "https://api.mcpbundles.com/oauth/callback/desearch-60432bc9",
-                "https://api.mcpbundles.com/oauth/callback/other-60432bc8",
-                "https://api.mcpbundles.com/oauth/callback/DESEARCH-60432BC8",
-                "https://api.mcpbundles.com/oauth/callback/",
-                `${MCPBUNDLES_CALLBACK}?x=1`,
-                `${MCPBUNDLES_CALLBACK}#frag`,
-                `${MCPBUNDLES_CALLBACK}/`,
-                `http://api.mcpbundles.com${path}`,
-                `https://api.mcpbundles.com.evil.example${path}`,
-                `https://www.mcpbundles.com${path}`,
-                `https://evil.example${path}`,
-            ];
-            for (const redirectUri of rejected) {
-                const response = await fetch(`${origin}/register`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ redirect_uris: [redirectUri], client_name: "probe" }),
-                });
-                assert.equal(response.status, 400, redirectUri);
-                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
-
-                const authorize = await fetch(authorizeUrl(redirectUri));
+                const authorize = await fetch(url);
                 assert.equal(authorize.status, 400, redirectUri);
                 await authorize.text();
             }
         });
     } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("rejected callbacks are logged with origin and path only", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    const warnings = captureWarnings();
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const register400 = await fetch(`${origin}/register`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "user-agent": "probe-agent/1.0" },
+                body: JSON.stringify({
+                    redirect_uris: [
+                        MCPBUNDLES_CALLBACK,
+                        "https://user:pw@new-directory.example/oauth/cb/abc123?token=SECRET_Q&state=SECRET_S#SECRET_F",
+                        42,
+                    ],
+                    client_name: "SECRET_NAME",
+                    software_id: "SECRET_SOFTWARE",
+                }),
+            });
+            assert.equal(register400.status, 400);
+            assert.equal((await register400.json()).error, "invalid_redirect_uri");
+
+            const client = await register(server.port, MCPBUNDLES_CALLBACK);
+            const url = new URL(`${origin}/authorize`);
+            url.search = new URLSearchParams({
+                response_type: "code",
+                client_id: client.client_id,
+                redirect_uri: "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8/x?code=SECRET_Q",
+                code_challenge: pkce().challenge,
+                code_challenge_method: "S256",
+                state: "SECRET_STATE",
+                resource: `${origin}/mcp`,
+            }).toString();
+            const authorize400 = await fetch(url);
+            assert.equal(authorize400.status, 400);
+            await authorize400.text();
+
+            const unknownClient = new URL(url);
+            unknownClient.searchParams.set("client_id", "SECRET_CLIENT");
+            unknownClient.searchParams.set("redirect_uri", MCPBUNDLES_OTHER_CALLBACK);
+            const authorizeUnknown = await fetch(unknownClient);
+            assert.equal(authorizeUnknown.status, 400);
+            await authorizeUnknown.text();
+
+            assert.deepEqual(warnings.rejectLogs(), [
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "register",
+                    reason: "not_allowed",
+                    rejected: ["https://new-directory.example/oauth/cb/abc123", "<not a string>"],
+                },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_allowed",
+                    rejected: ["https://api.mcpbundles.com/oauth/callback/desearch-60432bc8/x"],
+                },
+                {
+                    event: "oauth_redirect_rejected",
+                    stage: "authorize",
+                    reason: "not_registered",
+                    rejected: [MCPBUNDLES_OTHER_CALLBACK],
+                },
+            ]);
+            const joined = warnings.lines.join("\n");
+            for (const secret of [
+                "SECRET_Q",
+                "SECRET_S",
+                "SECRET_F",
+                "SECRET_NAME",
+                "SECRET_SOFTWARE",
+                "SECRET_STATE",
+                "SECRET_CLIENT",
+                client.client_id,
+                "user:pw",
+                "probe-agent",
+            ]) {
+                assert.equal(joined.includes(secret), false, secret);
+            }
+        });
+    } finally {
+        warnings.restore();
         restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
     }
 });

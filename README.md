@@ -769,8 +769,10 @@ Allowed callback URLs:
 - `https://chatgpt.com/connector_platform_oauth_redirect`
 - `https://chatgpt.com/connector/oauth/{callback_id}`
 - `https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback` (Desearch Google Workspace add-on; this script ID only)
-- `https://api.mcpbundles.com/oauth/callback/desearch-60432bc8` (MCPBundles Studio Connect; this callback id only)
+- `https://api.mcpbundles.com/oauth/callback/desearch-{id}` (MCPBundles Connect; `{id}` is MCPBundles' 8-character lower-case hex server id, for example `desearch-60432bc8`. Exactly this host and path: no port, query, fragment or extra path segment, and nothing else on that host)
 - Loopback `http://localhost`, `http://127.0.0.1`, and `http://[::1]` on any port (host and path must match the registered callback)
+
+The callback sent to `/authorize` and `/token` must equal the one the client registered (only loopback ports may differ). When `/register` or `/authorize` rejects a callback, the server logs one JSON line, `{"event":"oauth_redirect_rejected","stage":"register|authorize","reason":"not_allowed|not_registered","rejected":[...]}`, with the origin and path of each rejected callback only (no query, fragment, user info, state or client id).
 
 The connector URL is `https://mcp.desearch.ai/mcp`. On the sign-in page, paste a key from [console.desearch.ai/api-keys](https://console.desearch.ai/api-keys). Leave a client id blank when the client can register itself.
 

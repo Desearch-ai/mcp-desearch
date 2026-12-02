@@ -19,13 +19,30 @@ const EXACT_REDIRECTS = new Set([
     // only: a pattern over script.google.com would let any Apps Script project
     // register as a Desearch client.
     "https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback",
-    // MCPBundles Studio "Connect Desearch" (DCR from api.mcpbundles.com). Exact
-    // callback seen on 2026-11-30 in our /register reject log; any other
-    // MCPBundles callback id stays rejected.
-    "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8",
 ]);
 
 const CHATGPT_CALLBACK_ID = /^\/connector\/oauth\/[A-Za-z0-9._~-]{1,200}$/;
+
+/**
+ * MCPBundles "Connect Desearch" (DCR from api.mcpbundles.com). The suffix is one
+ * id per MCPBundles server (Studio server 60432bc8 on 2026-11-30, the listing
+ * bundle a different one on 2026-12-02), so one exact URI cannot cover it.
+ * Strict: https, host exactly api.mcpbundles.com, no port, user info, query or
+ * fragment, and only this one path shape. Nothing else on that host.
+ */
+const MCPBUNDLES_ORIGIN = "https://api.mcpbundles.com";
+const MCPBUNDLES_CALLBACK_PATH = /^\/oauth\/callback\/desearch-[0-9a-f]{8}$/;
+
+function isMcpBundlesCallback(value: string, url: URL): boolean {
+    return (
+        url.origin === MCPBUNDLES_ORIGIN &&
+        MCPBUNDLES_CALLBACK_PATH.test(url.pathname) &&
+        // The raw string must already be in canonical form: this rejects an
+        // explicit :443, an empty "?" or "#", upper-case host letters and
+        // dot segments or escapes that URL parsing would normalise away.
+        value === `${MCPBUNDLES_ORIGIN}${url.pathname}`
+    );
+}
 
 function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -57,6 +74,10 @@ export function isAllowedRedirectUri(value: string): boolean {
         CHATGPT_CALLBACK_ID.test(url.pathname) &&
         url.search === ""
     ) {
+        return true;
+    }
+
+    if (isMcpBundlesCallback(value, url)) {
         return true;
     }
 

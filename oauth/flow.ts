@@ -15,6 +15,7 @@ import {
 } from "./metadata.js";
 import { authorizePage, messagePage, type AuthorizePageFields } from "./page.js";
 import { authorizeKeyRateLimitConfig, registerRateLimitConfig, takeIpRateLimit } from "./rate-limit.js";
+import { logRejectedRedirects } from "./redirect-log.js";
 import { isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
 import {
     accessTtlSec,
@@ -166,11 +167,17 @@ export async function registerClient(request: Request): Promise<Response> {
         return oauthError(400, "invalid_redirect_uri", "redirect_uris must list 1 to 10 callback URLs.");
     }
     const redirectUris: string[] = [];
+    const rejected: unknown[] = [];
     for (const entry of redirects) {
         if (typeof entry !== "string" || !isAllowedRedirectUri(entry)) {
-            return oauthError(400, "invalid_redirect_uri", "One or more redirect_uris are not allowed.");
+            rejected.push(entry);
+            continue;
         }
         redirectUris.push(entry);
+    }
+    if (rejected.length > 0) {
+        logRejectedRedirects("register", "not_allowed", rejected);
+        return oauthError(400, "invalid_redirect_uri", "One or more redirect_uris are not allowed.");
     }
     if (record.token_endpoint_auth_method && record.token_endpoint_auth_method !== "none") {
         return oauthError(
@@ -252,11 +259,13 @@ async function authorizeContext(
         return htmlResponse(400, messagePage("Connect Desearch", "This sign-in link is missing a client or callback."));
     }
     if (!isAllowedRedirectUri(query.redirectUri)) {
+        logRejectedRedirects("authorize", "not_allowed", [query.redirectUri]);
         return htmlResponse(400, messagePage("Connect Desearch", "This callback URL is not allowed."));
     }
     const store = await getOAuthStore();
     const client = await store.getClient(query.clientId);
     if (!client || !client.redirectUris.some((uri) => redirectsMatch(uri, query.redirectUri))) {
+        logRejectedRedirects("authorize", "not_registered", [query.redirectUri]);
         return htmlResponse(400, messagePage("Connect Desearch", "This application is not registered for that callback."));
     }
     const fields: AuthorizePageFields = {
