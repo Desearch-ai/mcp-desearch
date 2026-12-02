@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+
+Balance: one new tool (52 in total) for `GET /desearch/balance` (desearch-public-api `docs/balance.md`).
+
+| Tool | Route | Billed |
+| --- | --- | --- |
+| `balance` | `GET /desearch/balance` | Free. |
+
+- `balance` takes no arguments (unknown ones are refused) and returns `{ balance_usd, currency }` as the API sent it: what the account behind the key can still spend, with charges from about the last minute already subtracted and top-ups (card, TAO, Gamma) shown as soon as they are credited. It is a read-only lookup (`readOnlyHint: true`, `destructiveHint: false`).
+- The route is not in `desearch-js` 1.5, so the tool calls it directly through `desearch-api.ts`, like Monitors. API errors read `Get Balance error: HTTP <status>: <detail>` (503 when the API cannot read the balance).
+- Every version (package, `server.json`, the Gemini extension, the plugin manifests, and `SERVER_VERSION`) is 0.13.0, and the docs and manifest descriptions say the server exposes 52 tools.
+- Publish after `GET /desearch/balance` is live on `api.desearch.ai`.
+
 ## 0.12.0
 
 Monitors: twelve new tools (51 in total) for the `/desearch/monitors` routes (desearch-public-api `docs/monitors.md`). A monitor reruns a search over `web`, `x`, `reddit`, `youtube`, and `threads` on a schedule (`1h` to `7d`), drops everything it has already seen, screens the new items (relevant, new information, and one question per criterion; kept at `min_score`), and keeps the ones that pass, readable through the API and sent to a signed webhook. Monitors are not in `desearch-js` 1.5, so `monitors.ts` calls the routes directly through `desearch-api.ts`, which now also sends `PATCH` and `DELETE`.

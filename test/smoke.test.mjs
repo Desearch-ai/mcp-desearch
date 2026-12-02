@@ -26,6 +26,7 @@ const MCP_HEADERS = {
 
 const TOOL_NAMES = [
     "ai-search",
+    "balance",
     "company-enrich",
     "company-search",
     "company-search-cancel",
@@ -80,6 +81,7 @@ const TOOL_NAMES = [
 
 const TOOL_TITLES = {
     "ai-search": "AI Search",
+    "balance": "Get Balance",
     fetch: "Fetch Page",
     search: "Search",
     "x-search": "X Search",
@@ -166,7 +168,7 @@ const PEOPLE_ANNOTATIONS = {
 const UNSOURCED_SPEED = /real-?time|nova is|orbit is|\b10s\b|\b30s\b/i;
 
 function assertToolMetadata(tools) {
-    assert.equal(tools.length, 51);
+    assert.equal(tools.length, 52);
     assert.equal(tools.some((tool) => tool.name === "people-search-control"), false);
     for (const name of Object.keys(PEOPLE_ANNOTATIONS)) {
         assert.ok(tools.some((tool) => tool.name === name), name);

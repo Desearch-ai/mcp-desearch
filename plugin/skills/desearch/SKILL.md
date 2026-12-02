@@ -5,7 +5,7 @@ description: Choose which Desearch MCP tool to call. Use when the task needs AI 
 
 # Desearch
 
-Version 0.12.0 exposes 51 tools.
+Version 0.13.0 exposes 52 tools.
 
 Pick one Desearch tool from this list. Do not call a tool that is not registered.
 
@@ -62,6 +62,7 @@ Set `DESEARCH_API_KEY` before the server starts. The plugin launches `npx -y des
 - **List Monitor Runs** (`monitor-runs`) and **Get Monitor Run** (`monitor-run`): Runs with per-source stats and cost (`monitor_id`, `limit`, `cursor`), or one run with the items it kept (`monitor_id`, `run_id`). Free.
 - **List Monitor Items** (`monitor-items`): Everything a monitor kept, newest first. Arguments: `monitor_id` (required), `source`, `limit` (1 to 200), `cursor`. Free.
 - **Test Monitor Webhook** (`monitor-webhook-test`) and **Rotate Monitor Webhook Secret** (`monitor-webhook-rotate-secret`): Send a signed test event, or replace the signing secret (the new one is shown once). Argument: `monitor_id` (required). Free.
+- **Get Balance** (`balance`): What the account behind the API key can still spend, in USD (`{ balance_usd, currency }`). No arguments. Free. A paid tool the balance cannot cover fails with `HTTP 402: Insufficient balance`.
 
 Before `people-search`, check `people-profiles` when the user may already have searched for these people. Start a new search only when the user asks to find people. Use `company-search` only when the user asks to find companies, and `company-enrich` when they already have the domains; both are billed. A People Search `task_id` does not work on the company tools, and a company `task_id` does not work on the People Search tools. Use `monitor-create` only when the user asks to keep watching a topic, because every run is billed; `monitor-estimate` says what it will cost first.
 

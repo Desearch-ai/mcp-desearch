@@ -333,6 +333,7 @@ test("phase 4 extract, web-crawl, and x-trends call the matching desearch-js met
             listed.tools.map((tool) => tool.name).sort(),
             [
                 "ai-search",
+                "balance",
                 "company-enrich",
                 "company-search",
                 "company-search-cancel",
@@ -493,6 +494,7 @@ test("phase 4 extract, web-crawl, and x-trends call the matching desearch-js met
 test("every listed tool has a title and annotations", async () => {
     const expected = {
         "ai-search": "AI Search",
+        "balance": "Get Balance",
         search: "Search",
         fetch: "Fetch Page",
         "x-search": "X Search",
@@ -580,7 +582,7 @@ test("every listed tool has a title and annotations", async () => {
     };
     await withFakeClient({}, async (client) => {
         const listed = await client.listTools();
-        assert.equal(listed.tools.length, 51);
+        assert.equal(listed.tools.length, 52);
         assert.equal(listed.tools.some((tool) => tool.name === "people-search-control"), false);
         for (const name of Object.keys(people)) {
             assert.ok(listed.tools.some((tool) => tool.name === name), name);
@@ -698,7 +700,7 @@ test("web-search accepts start: null as 0 and still accepts an omitted start", a
     try {
         await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
         const listed = await client.listTools();
-        assert.equal(listed.tools.length, 51);
+        assert.equal(listed.tools.length, 52);
         const webSearch = listed.tools.find((tool) => tool.name === "web-search");
         assert.equal(webSearch.inputSchema.properties.start.type, "integer");
         assert.equal(webSearch.inputSchema.properties.start.minimum, 0);
