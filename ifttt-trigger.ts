@@ -15,14 +15,19 @@ import { isIP } from "node:net";
  * - A failed search returns 503 and leaves the baseline and events unchanged.
  * - Event ids and first-seen timestamps are stable, newest first, so IFTTT can
  *   deduplicate replays.
- * - The search runs with the connected user's own Desearch key.
+ * - The search runs with the connected user's own Desearch key, one page,
+ *   8 s deadline, no retry.
  */
 
 export const TRIGGER_SLUG = "new_web_search_result";
 export const SAMPLE_QUERY = "example reference pages";
 export const MIN_POLL_MS = 60_000;
 export const PAGE_SIZE = 20;
-export const SEARCH_TIMEOUT_MS = 4_000;
+/**
+ * /web often takes 3-4 s, so 4 s (the T-2085 local value) timed out real checks
+ * that still bill the user's key. 8 s (Mirian, T-2087 review 2026-12-03).
+ */
+export const SEARCH_TIMEOUT_MS = 8_000;
 export const MAX_EVENTS = 50;
 const MAX_SEEN = 1_000;
 const MAX_QUERY_CHARS = 256;

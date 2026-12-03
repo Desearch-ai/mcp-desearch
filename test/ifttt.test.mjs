@@ -469,6 +469,7 @@ import {
     pollTrigger,
     resultIngredients,
     SAMPLE_QUERY,
+    SEARCH_TIMEOUT_MS,
     searchWeb,
 } from "../build/ifttt-trigger.js";
 
@@ -893,5 +894,29 @@ test("trigger HTTP: test/setup sample state is isolated from a real connection w
             assert.deepEqual((await poll(real, "identity-2")).data, [], "real stream unchanged by the sample poll");
             assert.equal(hits.length, 2);
         });
+    });
+});
+
+
+test("searchWeb deadline is 8 s: an answer at 5 s succeeds, one past 8 s is SearchUnavailable", async () => {
+    assert.equal(SEARCH_TIMEOUT_MS, 8000);
+    await withUpstream((req, res, n) => {
+        const delay = n === 1 ? 5000 : 8600;
+        setTimeout(() => {
+            if (res.destroyed) return;
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ data: [row("slow")] }));
+        }, delay);
+    }, async () => {
+        let started = Date.now();
+        const rows = await searchWeb("slow but ok", API_KEY);
+        const okMs = Date.now() - started;
+        assert.equal(rows.length, 1);
+        assert.ok(okMs >= 4900 && okMs < 8000, `answered in ${okMs} ms`);
+        started = Date.now();
+        const error = await searchWeb("too slow", API_KEY).catch((caught) => caught);
+        const failMs = Date.now() - started;
+        assert.equal(error.name, "SearchUnavailable");
+        assert.ok(failMs >= 7900 && failMs < 8600, `gave up after ${failMs} ms`);
     });
 });

@@ -61,6 +61,9 @@
     "functions": {
         "api/mcp.js": {
             "maxDuration": 60
+        },
+        "api/ifttt.js": {
+            "maxDuration": 30
         }
     }
 }
