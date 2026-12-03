@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0
+
+Monitors: a monthly spend limit (desearch-public-api #779, `docs/monitors.md` "Monthly spend limit"). No new tools (52 in total).
+
+- `monitor-create` and `monitor-update` take `monthly_limit_usd`: the most a monitor may spend in a calendar month (UTC), 1 to 10,000 USD with at most 2 decimals. It is checked before the request (the 2-decimal rule as a refinement, not an advertised `multipleOf`) and sent only when the caller sets it, so API defaults apply and a monitor without it has no limit.
+- `monitor-update` removes the limit with `remove_monthly_limit: true`, which sends `monthly_limit_usd: null`. A null tool argument means "omitted" on this server (some clients send every omitted argument as null), so a null `monthly_limit_usd` keeps the limit, as `remove_webhook` does for the webhook. Sending both is refused before the request.
+- The create, update, trigger, get, and list descriptions explain the rule: a run that could take this month's spend past the limit does not start, is recorded as failed with `fail_reason: monthly_limit_reached`, holds and charges nothing, sends `monitor.run.failed` to the webhook, and pauses the monitor (`paused_reason: monthly_limit`) until the 1st (UTC), when it starts again by itself. Raising or removing the limit starts it at once. The monitor view's `monthly_limit_usd`, `spent_this_month_usd`, and `items_this_month` pass through.
+- API errors now end with ` (error_code: <code>)` when the API sends one, so `monitor-trigger` reports 409 `monthly_limit_reached` and `monitor-create` and `monitor-update` report 422 `monthly_limit_below_run` (a limit below `max_run_cost_usd`). Other routes that send `error_code` gain the same suffix.
+- The `next` hint of a monitor paused at its limit says it starts again on the 1st, and a run refused at the limit says nothing was held or charged (other failed runs keep "billed only for what it used").
+- Every version (package, `server.json`, the Gemini extension, the plugin manifests, and `SERVER_VERSION`) is 0.14.0.
+- Merge and publish only after #779 is live on `api.desearch.ai`: until then the API's monitor models refuse `monthly_limit_usd` with a 422.
+
 ## 0.13.0
 
 Balance: one new tool (52 in total) for `GET /desearch/balance` (desearch-public-api `docs/balance.md`).
