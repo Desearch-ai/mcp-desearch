@@ -32,11 +32,18 @@ const CHATGPT_CALLBACK_ID = /^\/connector\/oauth\/[A-Za-z0-9._~-]{1,200}$/;
  */
 const MCPBUNDLES_ORIGIN = "https://api.mcpbundles.com";
 const MCPBUNDLES_CALLBACK_PATH = /^\/oauth\/callback\/desearch-[0-9a-f]{8}$/;
+/**
+ * The official Desearch listing bundle on MCPBundles uses its bundle slug as
+ * the suffix (prod reject log 2026-12-03 09:12:17Z). Exact path only: no other
+ * slug and no pattern.
+ */
+const MCPBUNDLES_LISTING_CALLBACK_PATH = "/oauth/callback/mcp-desearch-mcp-32e439677b";
 
 function isMcpBundlesCallback(value: string, url: URL): boolean {
     return (
         url.origin === MCPBUNDLES_ORIGIN &&
-        MCPBUNDLES_CALLBACK_PATH.test(url.pathname) &&
+        (MCPBUNDLES_CALLBACK_PATH.test(url.pathname) ||
+            url.pathname === MCPBUNDLES_LISTING_CALLBACK_PATH) &&
         // The raw string must already be in canonical form: this rejects an
         // explicit :443, an empty "?" or "#", upper-case host letters and
         // dot segments or escapes that URL parsing would normalise away.

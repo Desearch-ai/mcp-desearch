@@ -770,6 +770,7 @@ Allowed callback URLs:
 - `https://chatgpt.com/connector/oauth/{callback_id}`
 - `https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback` (Desearch Google Workspace add-on; this script ID only)
 - `https://api.mcpbundles.com/oauth/callback/desearch-{id}` (MCPBundles Connect; `{id}` is MCPBundles' 8-character lower-case hex server id, for example `desearch-60432bc8`. Exactly this host and path: no port, query, fragment or extra path segment, and nothing else on that host)
+- `https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677b` (the official Desearch listing bundle on MCPBundles; this exact URL only, same host and path rules as above)
 - Loopback `http://localhost`, `http://127.0.0.1`, and `http://[::1]` on any port (host and path must match the registered callback)
 
 The callback sent to `/authorize` and `/token` must equal the one the client registered (only loopback ports may differ). When `/register` or `/authorize` rejects a callback, the server logs one JSON line, `{"event":"oauth_redirect_rejected","stage":"register|authorize","reason":"not_allowed|not_registered|missing|too_many","rejected":[...]}`, with at most 10 entries, each the origin and path of a rejected callback only (no query, fragment, user info, state or client id). A value that is not an HTTP(S) URL is logged as a fixed marker (`<not a string>`, `<unparsable>`, `<unsupported scheme>`), and `<none>` when no callback was sent.
