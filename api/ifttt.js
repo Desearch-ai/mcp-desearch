@@ -11,3 +11,4 @@ export default { fetch };
 export const GET = fetch;
 export const HEAD = fetch;
 export const POST = fetch;
+export const DELETE = fetch;

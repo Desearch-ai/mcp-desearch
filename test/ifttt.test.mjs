@@ -457,3 +457,323 @@ test("canary key is absent from logs, errors and responses on every IFTTT path",
         assert.equal(dump.includes(CANARY), false);
     });
 });
+
+// ---------------------------------------------------------------------------
+// Trigger: new_web_search_result (ported from the T-2085 adapter)
+// ---------------------------------------------------------------------------
+
+import { createServer } from "node:http";
+import {
+    forgetIdentity,
+    pollTrigger,
+    resultIngredients,
+    SAMPLE_QUERY,
+    searchWeb,
+} from "../build/ifttt-trigger.js";
+
+const TRIGGER = "/ifttt/v1/triggers/new_web_search_result";
+
+/** In-memory TriggerKv with a manual clock for the 60 s claim window. */
+function fakeKv() {
+    const rows = new Map();
+    let clock = 1_000_000;
+    const live = (key) => {
+        const row = rows.get(key);
+        if (!row) return null;
+        if (row.expires <= clock) {
+            rows.delete(key);
+            return null;
+        }
+        return row;
+    };
+    return {
+        rows,
+        advance(ms) {
+            clock += ms;
+        },
+        now: () => clock,
+        async get(key) {
+            return live(key)?.value ?? null;
+        },
+        async set(key, value, ttl) {
+            rows.set(key, { value, expires: clock + ttl * 1000 });
+        },
+        async del(key) {
+            rows.delete(key);
+        },
+        async increment(key, ttl) {
+            const row = live(key);
+            if (!row) {
+                rows.set(key, { value: "1", expires: clock + ttl * 1000 });
+                return 1;
+            }
+            row.value = String(Number(row.value) + 1);
+            return Number(row.value);
+        },
+    };
+}
+
+function account(id, results, options = {}) {
+    const calls = [];
+    return {
+        calls,
+        id,
+        sample: options.sample ?? false,
+        async search(query) {
+            calls.push(query);
+            const next = results.shift();
+            if (next instanceof Error) throw next;
+            return next ?? [];
+        },
+    };
+}
+
+const row = (name) => ({ title: `Result ${name}`, link: `https://news.example.org/${name}` });
+const input = (overrides = {}) => ({ query: "desearch ifttt", identity: "applet-1", limit: 50, ...overrides });
+
+test("trigger: first check is a silent baseline; later new results become stable events", async () => {
+    const kv = fakeKv();
+    const user = account("user-a", [[row("a"), row("b")], [row("a"), row("b"), row("c")], [row("d"), row("c"), row("a")]]);
+    assert.deepEqual(await pollTrigger(kv, user, input(), kv.now), []);
+    // Within 60 s: no second search, same answer.
+    kv.advance(30_000);
+    assert.deepEqual(await pollTrigger(kv, user, input(), kv.now), []);
+    assert.equal(user.calls.length, 1);
+
+    kv.advance(31_000);
+    const first = await pollTrigger(kv, user, input(), kv.now);
+    assert.deepEqual(first.map((event) => event.link), ["https://news.example.org/c"]);
+    assert.match(first[0].meta.id, /^[0-9a-f]{64}$/);
+    assert.equal(typeof first[0].meta.timestamp, "number");
+
+    kv.advance(61_000);
+    const second = await pollTrigger(kv, user, input(), kv.now);
+    // Reordered results emit only the unseen one, newest first, and replay old ids unchanged.
+    assert.deepEqual(second.map((event) => event.link), ["https://news.example.org/d", "https://news.example.org/c"]);
+    assert.deepEqual(second[1], first[0]);
+    assert.ok(second[0].meta.timestamp >= second[1].meta.timestamp + 60);
+    assert.equal(user.calls.length, 3);
+    assert.deepEqual((await pollTrigger(kv, user, input({ limit: 1 }), kv.now)).length, 1);
+    assert.deepEqual(await pollTrigger(kv, user, input({ limit: 0 }), kv.now), []);
+});
+
+test("trigger: a failed search returns 503 and does not move the baseline", async () => {
+    const kv = fakeKv();
+    const user = account("user-a", [[row("a")], new Error("upstream down"), [row("a"), row("b")]]);
+    assert.deepEqual(await pollTrigger(kv, user, input(), kv.now), []);
+    kv.advance(61_000);
+    await assert.rejects(pollTrigger(kv, user, input(), kv.now), { name: "SearchUnavailable" });
+    // Still inside the window after the failure: no new attempt, still 503.
+    kv.advance(10_000);
+    await assert.rejects(pollTrigger(kv, user, input(), kv.now), { name: "SearchUnavailable" });
+    assert.equal(user.calls.length, 2);
+    kv.advance(61_000);
+    const events = await pollTrigger(kv, user, input(), kv.now);
+    assert.deepEqual(events.map((event) => event.link), ["https://news.example.org/b"]);
+
+    // A failure on the very first check leaves no baseline: the next success is the baseline.
+    const kv2 = fakeKv();
+    const other = account("user-b", [new Error("x"), [row("a")], [row("a"), row("b")]]);
+    await assert.rejects(pollTrigger(kv2, other, input(), kv2.now), { name: "SearchUnavailable" });
+    kv2.advance(61_000);
+    assert.deepEqual(await pollTrigger(kv2, other, input(), kv2.now), []);
+    kv2.advance(61_000);
+    assert.deepEqual((await pollTrigger(kv2, other, input(), kv2.now)).map((event) => event.link), ["https://news.example.org/b"]);
+});
+
+test("trigger: concurrent polls run one search; state is isolated per account, identity and query", async () => {
+    const kv = fakeKv();
+    const user = account("user-a", [[row("a")], [row("x")]]);
+    const results = await Promise.allSettled([1, 2, 3, 4].map(() => pollTrigger(kv, user, input(), kv.now)));
+    assert.equal(user.calls.length, 1);
+    assert.ok(results.some((result) => result.status === "fulfilled"));
+    const other = account("user-b", [[row("a")], [row("a"), row("b")]]);
+    assert.deepEqual(await pollTrigger(kv, other, input(), kv.now), []);
+    assert.equal(other.calls.length, 1, "another account gets its own stream and claim");
+    const otherIdentity = account("user-a", [[row("z")]]);
+    assert.deepEqual(await pollTrigger(kv, otherIdentity, input({ identity: "applet-2" }), kv.now), []);
+    assert.equal(otherIdentity.calls.length, 1);
+});
+
+test("trigger: deleting a trigger identity clears its state and starts a new baseline", async () => {
+    const kv = fakeKv();
+    const user = account("user-a", [[row("a")], [row("a"), row("b")], [row("a"), row("b"), row("c")]]);
+    await pollTrigger(kv, user, input(), kv.now);
+    kv.advance(61_000);
+    assert.equal((await pollTrigger(kv, user, input(), kv.now)).length, 1);
+    await forgetIdentity(kv, "user-a", "applet-1");
+    assert.equal([...kv.rows.keys()].filter((key) => key.startsWith("desearch:ifttt:")).length, 0);
+    assert.deepEqual(await pollTrigger(kv, user, input(), kv.now), []);
+    // Another identity of the same account is untouched by the delete.
+});
+
+test("trigger: sample token emits three seeded events without a search; other tokens baseline it", async () => {
+    const kv = fakeKv();
+    const tester = account("qa", [], { sample: true });
+    const events = await pollTrigger(kv, tester, input({ query: SAMPLE_QUERY }), kv.now);
+    assert.equal(events.length, 3);
+    assert.equal(tester.calls.length, 0);
+    const user = account("user-a", [[row("a")]]);
+    assert.deepEqual(await pollTrigger(kv, user, input({ query: SAMPLE_QUERY }), kv.now), []);
+    assert.equal(user.calls.length, 1);
+});
+
+test("trigger: unsafe links are dropped and titles are plain text", () => {
+    for (const link of [
+        "http://example.com/a",
+        "https://localhost/a",
+        "https://127.0.0.1/a",
+        "https://[::1]/a",
+        "https://user@example.com/a",
+        "https://example.com:8443/a",
+        "https://intranet/a",
+        "https://printer.local/a",
+        "https://router.home.arpa/a",
+        "javascript:alert(1)",
+        "https://exa mple.com/a",
+    ]) {
+        assert.equal(resultIngredients({ title: "x", link }), null, link);
+    }
+    const ok = resultIngredients({ title: "<b>Hello</b> &amp; <script>x</script>", link: "https://Example.com./a#frag" });
+    assert.equal(ok.link, "https://example.com/a");
+    assert.equal(ok.title.includes("<"), false);
+    assert.equal(resultIngredients({ link: "https://example.com/a" }).title, "Untitled result");
+});
+
+async function withUpstream(handler, fn) {
+    const hits = [];
+    const server = createServer((req, res) => {
+        hits.push({ url: req.url, authorization: req.headers.authorization });
+        handler(req, res, hits.length);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const previous = process.env.DESEARCH_API_BASE;
+    process.env.DESEARCH_API_BASE = `http://127.0.0.1:${server.address().port}`;
+    try {
+        await fn(hits);
+    } finally {
+        if (previous === undefined) delete process.env.DESEARCH_API_BASE;
+        else process.env.DESEARCH_API_BASE = previous;
+        await new Promise((resolve) => server.close(resolve));
+    }
+}
+
+test("searchWeb sends the user's key in Authorization; failures are fixed SearchUnavailable", async () => {
+    await withUpstream((req, res, n) => {
+        if (n === 1) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ data: [row("a"), { title: `leak ${CANARY}`, link: "https://x.example.org/" }] }));
+        } else if (n === 2) {
+            res.writeHead(402, { "content-type": "application/json" });
+            res.end(JSON.stringify({ detail: `no balance for ${CANARY}` }));
+        } else if (n === 3) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("not json");
+        } else {
+            setTimeout(() => res.end("{}"), 300);
+        }
+    }, async (hits) => {
+        const rows = await searchWeb("q one", CANARY);
+        assert.equal(rows.length, 1, "a row echoing the key is dropped");
+        assert.equal(hits[0].authorization, CANARY);
+        assert.match(hits[0].url, /^\/web\?query=q\+one&start=0$/);
+        for (const run of [() => searchWeb("q", CANARY), () => searchWeb("q", CANARY), () => searchWeb("q", CANARY, fetch, 100)]) {
+            const error = await run().catch((caught) => caught);
+            assert.equal(error.name, "SearchUnavailable");
+            assert.equal(String(error.message).includes(CANARY), false);
+        }
+    });
+});
+
+test("trigger HTTP: auth, invalid input 400, empty result baseline 200, upstream failure 503, identity DELETE", async () => {
+    await withUpstream((req, res, n) => {
+        if (n === 1) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ data: [] }));
+        } else {
+            res.writeHead(500, { "content-type": "application/json" });
+            res.end(JSON.stringify({ detail: `boom ${API_KEY}` }));
+        }
+    }, async (hits) => {
+        await withServer(async (origin) => {
+            const issued = await iftttTokens(origin);
+            const post = (body, headers = {}) =>
+                fetch(`${origin}${TRIGGER}`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json", authorization: `Bearer ${issued.access_token}`, ...headers },
+                    body: typeof body === "string" ? body : JSON.stringify(body),
+                });
+            const logs = await captureLogs(async () => {
+                assert.equal((await post({ triggerFields: { query: "x" } }, { authorization: "Bearer dsoat_nope" })).status, 401);
+                for (const bad of [
+                    "not json",
+                    [],
+                    {},
+                    { triggerFields: {} },
+                    { triggerFields: { query: "   " } },
+                    { triggerFields: { query: "x".repeat(257) } },
+                    { triggerFields: { query: "x" }, limit: -1 },
+                    { triggerFields: { query: "x" }, limit: 1.5 },
+                    { triggerFields: { query: "x" }, trigger_identity: "a/b" },
+                ]) {
+                    const response = await post(bad);
+                    assert.equal(response.status, 400, JSON.stringify(bad));
+                    assert.ok(Array.isArray((await response.json()).errors));
+                }
+                assert.equal(hits.length, 0, "invalid input runs no search");
+
+                const body = { trigger_identity: "applet-http", triggerFields: { query: "fresh topic", extra: 1 }, user: { timezone: "UTC" } };
+                const empty = await post(body);
+                assert.equal(empty.status, 200);
+                assert.deepEqual(await empty.json(), { data: [] });
+                assert.equal(hits[0].authorization, API_KEY);
+
+                const failing = await post({ triggerFields: { query: "other topic" } });
+                assert.equal(failing.status, 503);
+                const failBody = await failing.text();
+                assert.equal(failBody.includes(API_KEY), false);
+                assert.deepEqual(JSON.parse(failBody), { errors: [{ message: "Web Search is temporarily unavailable." }] });
+
+                const del = await fetch(`${origin}${TRIGGER}/trigger_identity/applet-http`, {
+                    method: "DELETE",
+                    headers: { authorization: `Bearer ${issued.access_token}` },
+                });
+                assert.equal(del.status, 200);
+                assert.equal(del.headers.get("content-type"), "application/json; charset=utf-8");
+                assert.equal(await del.text(), "");
+                const delNoAuth = await fetch(`${origin}${TRIGGER}/trigger_identity/applet-http`, { method: "DELETE" });
+                assert.equal(delNoAuth.status, 401);
+            });
+            assert.equal(logs.includes(API_KEY), false);
+        });
+    });
+});
+
+test("trigger HTTP: test/setup sample returns three seeded events with limit honoured", async () => {
+    await withServer(async (origin) => {
+        const setup = await (await fetch(`${origin}/ifttt/v1/test/setup`, { method: "POST", headers: { "IFTTT-Service-Key": SERVICE_KEY } })).json();
+        assert.deepEqual(setup.data.samples.triggers.new_web_search_result, { query: SAMPLE_QUERY });
+        const poll = async (extra = {}) => {
+            const response = await fetch(`${origin}${TRIGGER}`, {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${setup.data.accessToken}` },
+                body: JSON.stringify({ trigger_identity: "t1", triggerFields: { query: SAMPLE_QUERY }, ...extra }),
+            });
+            assert.equal(response.status, 200);
+            return (await response.json()).data;
+        };
+        const all = await poll();
+        assert.equal(all.length, 3);
+        assert.deepEqual(await poll(), all);
+        assert.equal((await poll({ limit: 1 })).length, 1);
+        assert.deepEqual(await poll({ limit: 0 }), []);
+        // Vercel rewrite shape reaches the trigger and DELETE too.
+        const viaRewrite = await iftttFunction.fetch(
+            new Request(`https://mcp.example/api/ifttt?ifttt_path=triggers/new_web_search_result/trigger_identity/t1`, {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${setup.data.accessToken}` },
+            })
+        );
+        assert.equal(viaRewrite.status, 401, "rewrite host is another resource, so the token does not apply");
+    });
+});

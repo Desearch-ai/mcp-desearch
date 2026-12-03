@@ -40,6 +40,8 @@ export interface AccessRecord {
     apiKeyCiphertext: string;
     expiresAt: number;
     familyId: string;
+    /** Set only on the IFTTT test/setup token: its sample query uses seeded rows. */
+    iftttSample?: boolean;
 }
 
 export interface RefreshRecord {
@@ -347,6 +349,11 @@ export class KvOAuthStore {
             scope: record.scope,
             expiresIn: accessTtlSec(),
         };
+    }
+
+    /** Key-value access for the IFTTT trigger timeline (same backend and prefix rules). */
+    triggerKv(): Pick<Kv, "get" | "set" | "del" | "increment"> {
+        return this.kv;
     }
 
     async isFamilyRevoked(familyId: string): Promise<boolean> {
