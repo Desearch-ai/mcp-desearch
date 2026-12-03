@@ -37,11 +37,13 @@ const HTML_HEADERS = {
 
 const EXTRA_FORM_ACTION_ORIGINS: Readonly<Record<string, readonly string[]>> = {
     "https://chatgpt.com": ["https://platform.openai.com"],
+    "https://api.mcpbundles.com": ["https://www.mcpbundles.com"],
 };
 
 /**
  * Chrome checks form-action on every redirect after a form POST, so allow the
- * validated callback origin and ChatGPT's extra hop to the OpenAI platform portal.
+ * validated callback origin plus known extra hops: ChatGPT's to the OpenAI platform
+ * portal and MCPBundles' callback on to its Studio.
  */
 function contentSecurityPolicy(redirectUri?: string): string {
     const targets = ["'self'"];
