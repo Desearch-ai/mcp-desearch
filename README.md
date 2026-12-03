@@ -795,6 +795,12 @@ Environment variables for the host:
 | `OAUTH_AUTHORIZE_RATE_WINDOW_SEC` | No | Sign-in key-check window in seconds. Default 600 (10 minutes). Range 1 to 86400. |
 | `DESEARCH_API_BASE` | No | Desearch API host. Default `https://api.desearch.ai`. Used by the key check and by the routes the server calls directly (People Search, Company Search, `search-api`, `people-search-export`, and the social tools), for example to test against a staging API. Tools built on `desearch-js` always call `https://api.desearch.ai`. |
 | `OAUTH_REQUIRE_AUTH_ON_INITIALIZE` | No | Set to `true` to require a key or access token on `initialize`. Default is off, so keyless `initialize` stays public. `tools/list` stays public either way. |
+| `IFTTT_CLIENT_ID` | For IFTTT | Client ID of the one confidential IFTTT OAuth client. With `IFTTT_CLIENT_SECRET` and `IFTTT_SERVICE_SLUG` set, `/authorize` and `/token` accept this client. Unset: the client does not exist. |
+| `IFTTT_CLIENT_SECRET` | For IFTTT | Its secret, 16 characters or more. Checked in constant time; sent as `client_secret_post` or HTTP Basic. |
+| `IFTTT_SERVICE_SLUG` | For IFTTT | IFTTT service ID. The client's only callback is `https://ifttt.com/channels/<slug>/authorize`, matched exactly. PKCE is optional for this client only. |
+| `IFTTT_SERVICE_KEY` | For IFTTT | Service key from the IFTTT dashboard. Unset: every `/ifttt/v1/*` route returns 404. Checked on `status` and `test/setup` (`IFTTT-Service-Key` header). |
+| `IFTTT_TEST_API_KEY` | No | Desearch API key of the account IFTTT's endpoint tests run as. `test/setup` returns 503 without it. Set it only where endpoint tests run. |
+| `IFTTT_REFRESH_TTL_SEC` | No | Sliding refresh window for IFTTT connections. Default 365 days. Range 1 day to 5 years. IFTTT refresh tokens are not rotated: each refresh returns the same token and extends this window. |
 
 The key check calls `GET /twitter/trends?woeid=1&count=1`. A real key is authenticated and then rejected as invalid input (HTTP 422), so the check does not run a full trends query. Only 422 counts as a valid key. `401` and `403` reject the key. Any other status, including a 2xx, is a verification error and is not treated as valid.
 

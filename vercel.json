@@ -17,7 +17,8 @@
         { "source": "/.well-known/agent-tools.txt", "destination": "/api/agent-tools" },
         { "source": "/register", "destination": "/api/oauth-register" },
         { "source": "/authorize", "destination": "/api/oauth-authorize" },
-        { "source": "/token", "destination": "/api/oauth-token" }
+        { "source": "/token", "destination": "/api/oauth-token" },
+        { "source": "/ifttt/v1/:path*", "destination": "/api/ifttt?ifttt_path=:path*" }
     ],
     "headers": [
         {
