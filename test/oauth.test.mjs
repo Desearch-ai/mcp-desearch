@@ -1153,7 +1153,26 @@ test("Workspace add-on Apps Script callback is allowed for its exact script ID o
 const MCPBUNDLES_CALLBACK = "https://api.mcpbundles.com/oauth/callback/desearch-60432bc8";
 const MCPBUNDLES_OTHER_CALLBACK = "https://api.mcpbundles.com/oauth/callback/desearch-0a1b2c3d";
 const MCPBUNDLES_PATH = "/oauth/callback/desearch-60432bc8";
+const MCPBUNDLES_LISTING_CALLBACK = "https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677b";
+const MCPBUNDLES_LISTING_PATH = "/oauth/callback/mcp-desearch-mcp-32e439677b";
 const MCPBUNDLES_REJECTED = [
+    // Listing bundle: only the one exact URI is allowed.
+    `${MCPBUNDLES_LISTING_CALLBACK}/`,
+    `${MCPBUNDLES_LISTING_CALLBACK}?x=1`,
+    `${MCPBUNDLES_LISTING_CALLBACK}?`,
+    `${MCPBUNDLES_LISTING_CALLBACK}#frag`,
+    "https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677c",
+    "https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677",
+    "https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677bb",
+    "https://api.mcpbundles.com/oauth/callback/MCP-desearch-mcp-32e439677b",
+    "https://api.mcpbundles.com/oauth/callback/mcp-other-mcp-32e439677b",
+    `${MCPBUNDLES_LISTING_CALLBACK}/extra`,
+    `https://www.mcpbundles.com${MCPBUNDLES_LISTING_PATH}`,
+    `https://mcpbundles.com${MCPBUNDLES_LISTING_PATH}`,
+    `http://api.mcpbundles.com${MCPBUNDLES_LISTING_PATH}`,
+    `https://api.mcpbundles.com:443${MCPBUNDLES_LISTING_PATH}`,
+    `https://API.mcpbundles.com${MCPBUNDLES_LISTING_PATH}`,
+    `https://evil.example${MCPBUNDLES_LISTING_PATH}`,
     "https://api.mcpbundles.com/oauth/callback/desearch-60432BC8",
     "https://api.mcpbundles.com/oauth/callback/DESEARCH-60432bc8",
     "https://api.mcpbundles.com/oauth/callback/desearch-60432bc",
@@ -1201,7 +1220,7 @@ function captureWarnings() {
     };
 }
 
-test("MCPBundles callback rule accepts any lower-case 8-hex desearch id on api.mcpbundles.com", async () => {
+test("MCPBundles callback rule accepts any lower-case 8-hex desearch id and the listing bundle URI on api.mcpbundles.com", async () => {
     const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
     process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
     const warnings = captureWarnings();
@@ -1223,7 +1242,7 @@ test("MCPBundles callback rule accepts any lower-case 8-hex desearch id on api.m
                 return url;
             };
 
-            for (const callback of [MCPBUNDLES_CALLBACK, MCPBUNDLES_OTHER_CALLBACK]) {
+            for (const callback of [MCPBUNDLES_CALLBACK, MCPBUNDLES_OTHER_CALLBACK, MCPBUNDLES_LISTING_CALLBACK]) {
                 const client = await register(server.port, callback);
                 assert.equal(client.token_endpoint_auth_method, "none");
                 assert.deepEqual(client.redirect_uris, [callback]);
