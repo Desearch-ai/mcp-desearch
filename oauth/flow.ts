@@ -22,13 +22,14 @@ import {
     codeTtlSec,
     getOAuthStore,
     refreshTtlSec,
+    NEVER,
+    NO_EXPIRY,
     type ClientRecord,
 } from "./store.js";
 import { checkDesearchApiKey } from "./validate-key.js";
 import {
     iftttClientAuthenticated,
     iftttClientRecord,
-    iftttRefreshTtlSec,
     isIftttClientId,
     isIftttRedirect,
     presentedClient,
@@ -490,7 +491,7 @@ async function issueTokens(
     const accessToken = randomToken(ACCESS_TOKEN_PREFIX, 32);
     const refreshToken = randomToken(REFRESH_TOKEN_PREFIX, 32);
     const accessExpires = Date.now() + accessTtlSec() * 1000;
-    const refreshExpires = Date.now() + refreshTtl * 1000;
+    const refreshExpires = refreshTtl === NO_EXPIRY ? NEVER : Date.now() + refreshTtl * 1000;
     await store.saveAccess(accessToken, {
         clientId,
         resource,
@@ -593,7 +594,8 @@ async function exchangeCode(
         pending.apiKeyCiphertext,
         undefined,
         code,
-        isIfttt ? iftttRefreshTtlSec() : refreshTtlSec()
+        // IFTTT: refresh tokens must have no time-based expiry.
+        isIfttt ? NO_EXPIRY : refreshTtlSec()
     );
 }
 
@@ -616,7 +618,6 @@ async function exchangeRefresh(
         const refreshed = await store.refreshInPlace(refreshToken, {
             clientId,
             canonicalResource: canonicalResource(request),
-            refreshTtlSec: iftttRefreshTtlSec(),
         });
         if (!refreshed.ok) {
             return oauthError(400, refreshed.error, refreshed.description);

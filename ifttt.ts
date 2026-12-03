@@ -181,6 +181,16 @@ async function readJsonObject(request: Request): Promise<unknown> {
     }
 }
 
+/**
+ * Trigger state owner. A test/setup token gets its own namespace, so its
+ * seeded sample, polling claims and identity deletes never touch the state
+ * of a real connection made with the same Desearch key, and the reverse.
+ */
+function triggerAccountId(auth: { apiKey: string; sample: boolean }): string {
+    const id = iftttUserId(auth.apiKey);
+    return auth.sample ? `ifttt-test-setup:${id}` : id;
+}
+
 async function trigger(request: Request): Promise<Response> {
     const auth = await bearerApiKey(request);
     if (!auth.ok) {
@@ -190,7 +200,7 @@ async function trigger(request: Request): Promise<Response> {
     const store = await getOAuthStore();
     const apiKey = auth.apiKey;
     const data = await pollTrigger(store.triggerKv(), {
-        id: iftttUserId(apiKey),
+        id: triggerAccountId(auth),
         sample: auth.sample,
         search: (query) => searchWeb(query, apiKey),
     }, input);
@@ -212,7 +222,7 @@ async function deleteIdentity(request: Request, encoded: string): Promise<Respon
         throw new TriggerRequestError(400, "The trigger identity is invalid.");
     }
     const store = await getOAuthStore();
-    await forgetIdentity(store.triggerKv(), iftttUserId(auth.apiKey), identity);
+    await forgetIdentity(store.triggerKv(), triggerAccountId(auth), identity);
     return new Response(null, {
         status: 200,
         headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },

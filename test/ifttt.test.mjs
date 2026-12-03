@@ -4,7 +4,7 @@ import test from "node:test";
 import iftttFunction from "../api/ifttt.js";
 import { startHttpServer } from "../build/http.js";
 import { resetOAuthForTests, setApiKeyCheckerForTests } from "../build/oauth/http.js";
-import { getOAuthStore } from "../build/oauth/store.js";
+import { getOAuthStore, redisKvForTests } from "../build/oauth/store.js";
 
 // Placeholders until the IFTTT service exists (slug and service key come from T-2036).
 const SLUG = "desearch_placeholder";
@@ -25,7 +25,7 @@ const ENV = {
     IFTTT_SERVICE_KEY: SERVICE_KEY,
     IFTTT_TEST_API_KEY: TEST_API_KEY,
 };
-const CLEARED = ["OAUTH_ISSUER", "OAUTH_RESOURCE", "IFTTT_REFRESH_TTL_SEC"];
+const CLEARED = ["OAUTH_ISSUER", "OAUTH_RESOURCE"];
 
 async function withServer(fn, overrides = {}) {
     const saved = {};
@@ -305,7 +305,8 @@ test("IFTTT refresh keeps the same refresh token valid, slides its window and is
         const store = await getOAuthStore();
         const hash = createHash("sha256").update(first.refresh_token).digest("hex");
         const record = JSON.parse(await store.kv.get("desearch:oauth:refresh:" + hash));
-        assert.ok(record.expiresAt > Date.now() + 360 * 24 * 3600 * 1000, "refresh window is about a year");
+        assert.equal(record.expiresAt, Number.MAX_SAFE_INTEGER, "no time-based expiry");
+        assert.equal(store.kv.rows.get("desearch:oauth:refresh:" + hash).expiresAt, Number.MAX_SAFE_INTEGER, "stored with no TTL");
     });
 });
 
@@ -775,5 +776,122 @@ test("trigger HTTP: test/setup sample returns three seeded events with limit hon
             })
         );
         assert.equal(viaRewrite.status, 401, "rewrite host is another resource, so the token does not apply");
+    });
+});
+
+
+test("IFTTT refresh has no time-based expiry: an idle grant still refreshes years later; revocation still ends it", async () => {
+    await withServer(async (origin) => {
+        const issued = await iftttTokens(origin);
+        const realNow = Date.now;
+        const refresh = () =>
+            token(origin, { grant_type: "refresh_token", refresh_token: issued.refresh_token, client_id: CLIENT_ID, client_secret: CLIENT_SECRET });
+        try {
+            // Idle for 366 days, then 10 years: no refresh in between.
+            for (const days of [366, 3650]) {
+                Date.now = () => realNow() + days * 24 * 3600 * 1000;
+                const response = await refresh();
+                assert.equal(response.status, 200, `refresh after ${days} idle days`);
+                const body = await response.json();
+                assert.equal(body.refresh_token, issued.refresh_token);
+                assert.equal((await userInfo(origin, body.access_token)).status, 200);
+            }
+            // The original access token itself did expire (access TTL is unchanged).
+            assert.equal((await userInfo(origin, issued.access_token)).status, 401);
+            const store = await getOAuthStore();
+            const hash = createHash("sha256").update(issued.access_token).digest("hex");
+            const familyId = [...store.kv.rows.entries()]
+                .map(([key, row]) => (key.startsWith("desearch:oauth:refresh:") ? JSON.parse(row.value).familyId : null))
+                .find(Boolean);
+            assert.ok(familyId && hash);
+            await store.revokeFamily(familyId);
+            const revoked = await refresh();
+            assert.equal(revoked.status, 400);
+            assert.equal((await revoked.json()).error, "invalid_grant");
+        } finally {
+            Date.now = realNow;
+        }
+        // Dynamic (MCP) clients keep their 30-day refresh TTL (neighbouring case).
+        const redirect = "https://claude.ai/api/mcp/auth_callback";
+        const reg = await (await fetch(`${origin}/register`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ client_name: "x", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
+        })).json();
+        const verifier = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        const params = authorizeParams({ client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256" });
+        const posted = await submitAuthorize(origin, params);
+        const code = new URL(posted.headers.get("location")).searchParams.get("code");
+        const dcr = await (await token(origin, { grant_type: "authorization_code", code, client_id: reg.client_id, redirect_uri: redirect, code_verifier: verifier })).json();
+        const store = await getOAuthStore();
+        const row = store.kv.rows.get("desearch:oauth:refresh:" + createHash("sha256").update(dcr.refresh_token).digest("hex"));
+        const thirtyDays = 30 * 24 * 3600 * 1000;
+        assert.ok(row.expiresAt > Date.now() + thirtyDays - 60_000 && row.expiresAt <= Date.now() + thirtyDays + 1000, "DCR refresh keeps its 30-day TTL");
+        assert.ok(JSON.parse(row.value).expiresAt < Number.MAX_SAFE_INTEGER);
+    });
+});
+
+test("Redis store writes a no-expiry value without EX and keeps EX for every other TTL", async () => {
+    const calls = [];
+    const kv = redisKvForTests({
+        async get() { return null; },
+        async getDel() { return null; },
+        async set(key, value, options) { calls.push({ key, options }); },
+        async del() {},
+        async eval() { return null; },
+    });
+    await kv.set("a", "1", 0);
+    await kv.set("b", "1", 3600);
+    assert.deepEqual(calls, [{ key: "a", options: undefined }, { key: "b", options: { EX: 3600 } }]);
+});
+
+test("trigger HTTP: test/setup sample state is isolated from a real connection with the same key, both orders", async () => {
+    await withUpstream((req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ title: "Real result", link: "https://real.example.org/a" }] }));
+    }, async (hits) => {
+        await withServer(async (origin) => {
+            // The test/setup key and the connected user's key are the same account here.
+            process.env.IFTTT_TEST_API_KEY = API_KEY;
+            const setupToken = async () =>
+                (await (await fetch(`${origin}/ifttt/v1/test/setup`, { method: "POST", headers: { "IFTTT-Service-Key": SERVICE_KEY } })).json()).data.accessToken;
+            const poll = async (accessToken, identity = "shared-identity") => {
+                const response = await fetch(`${origin}${TRIGGER}`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+                    body: JSON.stringify({ trigger_identity: identity, triggerFields: { query: SAMPLE_QUERY } }),
+                });
+                return { status: response.status, data: (await response.json()).data };
+            };
+            const del = (accessToken, identity = "shared-identity") =>
+                fetch(`${origin}${TRIGGER}/trigger_identity/${identity}`, { method: "DELETE", headers: { authorization: `Bearer ${accessToken}` } });
+
+            // Order 1: sample first, then the real connection.
+            const sample = await setupToken();
+            assert.equal((await poll(sample)).data.length, 3);
+            const real = (await iftttTokens(origin)).access_token;
+            const realFirst = await poll(real);
+            assert.equal(realFirst.status, 200);
+            assert.deepEqual(realFirst.data, [], "real connection gets its own silent baseline, not the seeded events");
+            assert.equal(hits.length, 1, "the real connection ran its own search despite the sample claim");
+            // Deleting the identity with the sample token leaves the real stream alone, and the reverse.
+            assert.equal((await del(sample)).status, 200);
+            assert.deepEqual((await poll(real)).data, []);
+            assert.equal(hits.length, 1, "real claim and baseline still in place");
+            assert.equal((await del(real)).status, 200);
+            assert.equal((await poll(sample)).data.length, 3);
+
+            // Order 2: real connection first on a new identity, then the sample.
+            const realSecond = await poll(real, "identity-2");
+            assert.deepEqual(realSecond.data, []);
+            assert.equal(hits.length, 2);
+            const sample2 = await setupToken();
+            const sampleAfter = await poll(sample2, "identity-2");
+            assert.equal(sampleAfter.data.length, 3, "sample still seeds its three events after a real baseline");
+            assert.ok(sampleAfter.data.every((event) => event.link.startsWith("https://example.com/reference/")));
+            assert.deepEqual((await poll(real, "identity-2")).data, [], "real stream unchanged by the sample poll");
+            assert.equal(hits.length, 2);
+        });
     });
 });

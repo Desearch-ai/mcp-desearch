@@ -87,6 +87,7 @@ export interface ClaimRefreshResult {
 export interface Kv {
     get(key: string): Promise<string | null>;
     getDel(key: string): Promise<string | null>;
+    /** ttlSec 0 (NO_EXPIRY) stores the value with no expiry. */
     set(key: string, value: string, ttlSec: number): Promise<void>;
     del(key: string): Promise<void>;
     consumeAuthCode(codeKey: string, tombstoneKey: string, now: number, tombTtlSec: number): Promise<ConsumeCodeResult>;
@@ -117,6 +118,11 @@ export function codeTtlSec(): number {
 }
 
 const MAX_FAMILY_ACCESS_KEYS = 200;
+
+/** Store TTL meaning "never expires" (IFTTT refresh grants: only revocation ends them). */
+export const NO_EXPIRY = 0;
+/** expiresAt for records with no expiry (JSON-safe, unlike Infinity). */
+export const NEVER = Number.MAX_SAFE_INTEGER;
 
 export class KvOAuthStore {
     constructor(private readonly kv: Kv) {}
@@ -210,13 +216,13 @@ export class KvOAuthStore {
     /**
      * Refresh without rotation, for the IFTTT client only. IFTTT requires that
      * a refresh token has no time-based expiry and that the previous one keeps
-     * working after a refresh, so the same refresh token is returned and its
-     * window slides forward. Reuse is not a replay signal here. Revoking the
-     * family still deletes it, and a revoked family is refused.
+     * working after a refresh, so the same refresh token is returned and it is
+     * stored with no expiry. Reuse is not a replay signal here. Revoking the
+     * family deletes it, and a revoked family is refused.
      */
     async refreshInPlace(
         token: string,
-        options: { clientId: string; canonicalResource: string; refreshTtlSec: number }
+        options: { clientId: string; canonicalResource: string }
     ): Promise<
         | { ok: true; accessToken: string; refreshToken: string; scope: string; expiresIn: number }
         | { ok: false; error: "invalid_grant" | "invalid_target"; description: string }
@@ -249,12 +255,7 @@ export class KvOAuthStore {
             apiKeyCiphertext: record.apiKeyCiphertext,
             expiresAt: Date.now() + accessTtlSec() * 1000,
             familyId: record.familyId,
-        }, options.refreshTtlSec);
-        await this.kv.set(
-            key,
-            JSON.stringify({ ...record, expiresAt: Date.now() + options.refreshTtlSec * 1000 }),
-            options.refreshTtlSec
-        );
+        }, NO_EXPIRY);
         if (await this.isFamilyRevoked(record.familyId)) {
             await this.revokeFamily(record.familyId);
             return invalid;
@@ -395,7 +396,11 @@ export class KvOAuthStore {
         if (family.accessKeys.length > MAX_FAMILY_ACCESS_KEYS) {
             family.accessKeys = family.accessKeys.slice(-MAX_FAMILY_ACCESS_KEYS);
         }
-        await this.kv.set(familyKey, JSON.stringify(family), Math.max(ttlSec, refreshTtlSec()));
+        await this.kv.set(
+            familyKey,
+            JSON.stringify(family),
+            ttlSec === NO_EXPIRY ? NO_EXPIRY : Math.max(ttlSec, refreshTtlSec())
+        );
     }
 
     async revokeFamily(familyId: string): Promise<void> {
@@ -555,7 +560,7 @@ class MemoryKv implements Kv {
     }
 
     private setSync(key: string, value: string, ttlSec: number): void {
-        this.rows.set(key, { value, expiresAt: Date.now() + ttlSec * 1000 });
+        this.rows.set(key, { value, expiresAt: ttlSec === NO_EXPIRY ? NEVER : Date.now() + ttlSec * 1000 });
     }
 
     private revokeFamilySync(familyId: string): void {
@@ -578,7 +583,7 @@ class MemoryKv implements Kv {
 interface RedisLike {
     get(key: string): Promise<string | null>;
     getDel(key: string): Promise<string | null>;
-    set(key: string, value: string, options: { EX: number }): Promise<unknown>;
+    set(key: string, value: string, options?: { EX: number }): Promise<unknown>;
     del(key: string): Promise<unknown>;
     eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
 }
@@ -715,6 +720,10 @@ class RedisKv implements Kv {
     }
 
     async set(key: string, value: string, ttlSec: number): Promise<void> {
+        if (ttlSec === NO_EXPIRY) {
+            await this.client.set(key, value);
+            return;
+        }
         await this.client.set(key, value, { EX: ttlSec });
     }
 

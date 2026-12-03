@@ -1,5 +1,4 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { positiveInt } from "./crypto.js";
 import type { ClientRecord } from "./store.js";
 
 /**
@@ -129,12 +128,4 @@ export function iftttClientAuthenticated(presented: PresentedClient): boolean {
     }
     const secretOk = secretsEqual(presented.clientSecret ?? "", config.clientSecret);
     return presented.clientId === config.clientId && presented.clientSecret !== null && secretOk;
-}
-
-/**
- * IFTTT requires refresh tokens with no time-based expiry. Each refresh slides
- * this window forward, so a connection IFTTT keeps polling never lapses.
- */
-export function iftttRefreshTtlSec(): number {
-    return positiveInt(process.env.IFTTT_REFRESH_TTL_SEC, 60 * 60 * 24 * 365, 60 * 60 * 24, 60 * 60 * 24 * 365 * 5);
 }
