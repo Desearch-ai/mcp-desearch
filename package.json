@@ -2,7 +2,7 @@
     "name": "desearch-mcp-server",
     "version": "0.14.0",
     "mcpName": "io.github.Desearch-ai/mcp-desearch",
-    "description": "AI search (web, Reddit, Hacker News, arXiv, Wikipedia, and Twitter), X (Twitter) search, web search, the Search API, public TikTok, Facebook, Instagram, YouTube (including transcripts), Reddit, and Threads data, People Search exports, page extraction, X data, People Search (find people and creators on X, YouTube, LinkedIn, and TikTok), Company Search (find companies and their public contacts and leaders, or enrich domains you send), and Monitors (searches that rerun on a schedule and keep only new, relevant items) tools for AI agents. Includes 52 tools.",
+    "description": "AI search (web, Reddit, Hacker News, arXiv, Wikipedia, and Twitter), X (Twitter) search, web search, the Search API, public TikTok, Facebook, Instagram, YouTube (including transcripts), Reddit, and Threads data, People Search exports, page extraction, X data, People Search (find people and creators on X, YouTube, LinkedIn, and TikTok), Company Search (find companies and their public contacts and leaders, or enrich domains you send), and Track mentions (the Monitors API: searches that rerun on a schedule and keep only new, relevant items) tools for AI agents. Includes 52 tools.",
     "license": "MIT",
     "homepage": "https://desearch.ai",
     "type": "module",
@@ -58,6 +58,7 @@
         "monitors",
         "web-monitoring",
         "brand-monitoring",
+        "mention-tracking",
         "webhooks"
     ],
     "scripts": {

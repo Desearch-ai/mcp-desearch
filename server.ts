@@ -1068,7 +1068,7 @@ export function createDesearchMcpServer(
         serverInfo,
         {
             instructions:
-                "Search the public web and X with Desearch. Use search for titles and links, then fetch with a result URL to read the page. search-api is web search on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. ai-search covers X posts and web with an optional AI summary. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Monitors rerun a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watch chosen accounts there and on Instagram and Facebook) on a schedule and keep only new, relevant items: monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the account can still spend in USD (free). Calls need a Desearch API key.",
+                "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the account can still spend in USD (free). Calls need a Desearch API key.",
         }
     );
 
@@ -1077,7 +1077,7 @@ export function createDesearchMcpServer(
         apiKey,
         "ai-search",
         "AI Search",
-        "AI Search over X (Twitter) posts and web (from the Desearch index), with an optional AI summary. Web results are capped at 20 per request. For web-only search, use search-api.",
+        "AI Search over X (Twitter) posts and web (from the Desearch index), with an optional AI summary. The older route, kept for existing users: prefer search-api for web search and x-search for X posts. Web results are capped at 20 per request.",
         {
             prompt: z.string().describe("Question, example: 'What is the latest news on AI?'"),
             tools: z
@@ -2524,8 +2524,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-create",
-        "Create Monitor",
-        "Create a monitor: a search that reruns on a schedule over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches up to 10 X, TikTok, Threads, or Instagram users, subreddits, YouTube channels, or Facebook pages per source, and up to 10 TikTok or Instagram hashtags) and keeps only the new items that match. Returns the monitor (monitor_id, settings, max_run_cost_usd, " +
+        "Track Mentions: Create Monitor",
+        "Track mentions (the Monitors API): create a monitor, a search that reruns on a schedule over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches up to 10 X, TikTok, Threads, or Instagram users, subreddits, YouTube channels, or Facebook pages per source, and up to 10 TikTok or Instagram hashtags) and keeps only the new items that match. Use it when someone wants to track mentions of a brand, a competitor, or a topic in posts, articles, videos, and ads. Returns the monitor (monitor_id, settings, max_run_cost_usd, " +
             MONITOR_LIMIT_VIEW +
             ", next_run_at) and, when webhook_url is set, webhook_secret, which is shown only here. With run_now (the API default) the first run is queued at once and billed when it ends; set run_now false to wait for the schedule. " +
             MONITOR_BILLING +
@@ -2565,7 +2565,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-estimate",
-        "Estimate Monitor Cost",
+        "Track Mentions: Estimate Cost",
         "The most one run of a monitor with these sources, counts, and watched accounts and hashtags can cost (max_run_cost_usd, the amount held while it runs), how many runs a month its interval makes, the most a month can cost, and a breakdown in USD per source plus screening and summary. Free: it creates nothing and runs no search. A run is billed only what it used, which is usually less. Unlike monitor-create, it does not refuse 'instagram' or 'facebook' without accounts or hashtags. " +
             MONITOR_BILLING,
         strictArgs({
@@ -2589,7 +2589,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-list",
-        "List Monitors",
+        "Track Mentions: List Monitors",
         "Your monitors, newest first, with their settings, status (active or paused, and paused_reason: user, insufficient_credits, webhook_failing, or monthly_limit, which waits for the 1st, UTC, and starts again by itself), webhook (url, events, consecutive_failures, and last_delivery, the newest delivery with its status, as on monitor-get; never the secret), " +
             MONITOR_LIMIT_VIEW +
             ", next_run_at, last_run, and totals (runs, items, spent_usd). Free. Returns { monitors, next_cursor }; next_cursor is null on the last page.",
@@ -2621,7 +2621,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-get",
-        "Get Monitor",
+        "Track Mentions: Get Monitor",
         "One monitor: settings, status and paused_reason (user, insufficient_credits, webhook_failing, or monthly_limit: this month's spend reached its limit, so it waits for the 1st, UTC, shown in next_run_at, and starts again by itself), " +
             MONITOR_WEBHOOK_VIEW +
             ", max_run_cost_usd, " +
@@ -2643,7 +2643,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-update",
-        "Update Monitor",
+        "Track Mentions: Update Monitor",
         "Change a monitor's settings and return it. Free. Send only what changes. status 'paused' stops scheduled runs (monitor-trigger still runs it once) and 'active' resumes them, also after a pause for credits or a failing webhook. The per-source options (web_count, x_count, x_lang, x_min_likes, x_accounts, reddit_subreddits, youtube_channels, tiktok_count, tiktok_accounts, tiktok_hashtags, threads_accounts, instagram_accounts, instagram_hashtags, facebook_pages, meta_ads_count) replace the monitor's options as a whole: send every option you want to keep, including its watched accounts and hashtags (an empty list watches none). The API checks the monitor as changed: an update that leaves 'instagram' without instagram_accounts or instagram_hashtags or 'facebook' without facebook_pages (new sources with the current options, or new options with the current sources) is a 422. A new webhook_url gets a new webhook_secret, returned only in this response; remove_webhook removes the webhook. monthly_limit_usd sets the monthly spend limit and remove_monthly_limit removes it. Raising or removing the limit starts a monitor paused at its limit (paused_reason monthly_limit) again; lowering it under this month's spend (spent_this_month_usd) pauses the monitor until the 1st (UTC); a limit below max_run_cost_usd is a 422 monthly_limit_below_run. status 'active' resumes a monitor paused at its limit only when its next run fits the limit. The old values are not kept.",
         strictArgs({
             monitor_id: monitorId,
@@ -2684,7 +2684,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-delete",
-        "Delete Monitor",
+        "Track Mentions: Delete Monitor",
         "Delete a monitor for good. Free. A queued run is cancelled and its hold released; its runs and items are no longer readable. This cannot be undone: to stop it for a while, use monitor-update with status 'paused' instead.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2702,7 +2702,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-trigger",
-        "Run Monitor Now",
+        "Track Mentions: Run Now",
         "Queue one run of a monitor now, outside its schedule, and return the run (run_id, status queued). It costs one run, billed when it ends (at most the monitor's max_run_cost_usd); it works on a paused monitor too. 409 run_in_progress while a run is queued or running; 409 monthly_limit_reached when the run could take this calendar month's spend (UTC) past the monitor's monthly_limit_usd: it does not start, nothing is charged, and the monitor waits for the 1st (UTC) unless you raise or remove the limit with monitor-update; 402 when the balance cannot hold the run. Poll monitor-run with the run_id.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2720,7 +2720,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-runs",
-        "List Monitor Runs",
+        "Track Mentions: List Runs",
         "A monitor's runs, newest first: trigger (schedule or manual), status (queued, running, completed, failed, cancelled) and fail_reason, the window it searched, item_count, stats per source (fetched, in_window, new, passed, error, accounts_failed and hashtags_failed: watched accounts and hashtags that could not be read; the source fails only when all of them do) and how items were screened (stats.screen: ai, by an AI classifier, or keyword when it fell back), summary, reserved_usd, and cost_usd (null until billed). Free. Returns { runs, next_cursor }; next_cursor is null on the last page.",
         strictArgs({
             monitor_id: monitorId,
@@ -2742,7 +2742,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-run",
-        "Get Monitor Run",
+        "Track Mentions: Get Run",
         "One run with the items it kept, most relevant first, plus its status, stats, summary, and cost. Free. " +
             MONITOR_ITEM_FIELDS +
             " The run's stats.sources.<source>.accounts_failed and hashtags_failed list watched accounts and hashtags it could not read.",
@@ -2762,7 +2762,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-items",
-        "List Monitor Items",
+        "Track Mentions: List Items",
         "Everything a monitor kept across its runs, newest first. Free. Filter by source. Returns { items, next_cursor }; next_cursor is null on the last page. To get only what is new since your last read, keep the first item_id you saw and stop paging when you reach it. " +
             MONITOR_ITEM_FIELDS,
         strictArgs({
@@ -2795,7 +2795,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-webhook-test",
-        "Test Monitor Webhook",
+        "Track Mentions: Test Webhook",
         "Send a signed monitor.test event with one sample item to the monitor's webhook and report what the endpoint answered: { delivered (a 2xx within 10 seconds), status_code, error, duration_ms }. Free; it is not retried, does not count toward webhook_failing, and does not change webhook.last_delivery. 400 when the monitor has no webhook.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2813,7 +2813,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-webhook-rotate-secret",
-        "Rotate Monitor Webhook Secret",
+        "Track Mentions: Rotate Webhook Secret",
         "Replace the monitor's webhook signing secret and return the new webhook_secret, shown only here. Free. Deliveries from now on are signed with it, and the old secret no longer verifies them: update your endpoint before the next run. 400 when the monitor has no webhook.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {

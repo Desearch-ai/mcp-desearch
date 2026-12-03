@@ -10,6 +10,8 @@ Monitors: a monthly spend limit (desearch-public-api #779, `docs/monitors.md` "M
 - API errors now end with ` (error_code: <code>)` when the API sends one, so `monitor-trigger` reports 409 `monthly_limit_reached` and `monitor-create` and `monitor-update` report 422 `monthly_limit_below_run` (a limit below `max_run_cost_usd`). Other routes that send `error_code` gain the same suffix.
 - The `next` hint of a monitor paused at its limit says it starts again on the 1st, and a run refused at the limit says nothing was held or charged (other failed runs keep "billed only for what it used").
 - Every version (package, `server.json`, the Gemini extension, the plugin manifests, and `SERVER_VERSION`) is 0.14.0.
+- Track mentions: people-facing words use the console's name for Monitors. The server instructions, the `monitor-create` description, the monitor tool titles (such as `Track Mentions: Create Monitor`), the docs, the plugin skill, and the manifest descriptions say Track mentions (posts, articles, videos, and ads that mention a brand, a competitor, or a topic); tool ids, arguments, error prefixes, the `/desearch/monitors` routes, and the Monitors API name are unchanged.
+- `search-api` is the main web search: the server instructions list it first, and they and the `ai-search` description call `ai-search` the older route, kept for existing users (prefer `search-api`, and `x-search` for X posts). `ai-search` keeps its name and arguments.
 - Merge and publish only after #779 is live on `api.desearch.ai`: until then the API's monitor models refuse `monthly_limit_usd` with a 422.
 
 ## 0.13.0
