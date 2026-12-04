@@ -584,7 +584,7 @@ async function writeWebResponse(res: ServerResponse, response: Response, method?
 }
 
 export function startHttpServer(options: HttpListenOptions = {}): Promise<RunningHttpServer> {
-    const host = options.host ?? "0.0.0.0";
+    const host = options.host ?? "127.0.0.1";
     const port = options.port ?? 3000;
 
     const nodeServer = createServer(async (req, res) => {

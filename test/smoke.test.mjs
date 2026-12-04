@@ -653,11 +653,20 @@ test("keyless discovery lists tools and tools/call stays unauthorized", async ()
     }
 });
 
+test("HTTP listens on 127.0.0.1 unless a host is given", async () => {
+    const server = await startHttpServer({ port: 0 });
+    try {
+        assert.equal(server.host, "127.0.0.1");
+    } finally {
+        await server.close();
+    }
+});
+
 test("CLI --http serves /mcp without a server-side API key", async () => {
     const child = spawn("node", ["build/index.js", "--http"], {
+        // No HOST: the CLI default has to be loopback too.
         env: {
             ...getDefaultEnvironment(),
-            HOST: "127.0.0.1",
             PORT: "0",
         },
     });
