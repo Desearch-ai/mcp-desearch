@@ -751,6 +751,29 @@ Cursor, or any remote MCP client:
 }
 ```
 
+### Kiro IDE
+
+1. Create an API key in the [Desearch Console](https://console.desearch.ai/api-keys) and set `DESEARCH_API_KEY` in the environment that launches Kiro.
+2. Open [Add to Kiro](https://kiro.dev/launch/mcp/add?name=desearch&config=%7B%22url%22%3A%22https%3A%2F%2Fmcp.desearch.ai%2Fmcp%22%2C%22headers%22%3A%7B%22Authorization%22%3A%22Bearer%20%24%7BDESEARCH_API_KEY%7D%22%7D%7D) and confirm the server configuration in the IDE. Approve `DESEARCH_API_KEY` for expansion if Kiro prompts you.
+3. Check that `desearch` is connected in Kiro's MCP panel. Ask Kiro to use the `search-api` tool to search for “Desearch MCP”.
+
+To configure the server manually, add this entry to your user MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "desearch": {
+      "url": "https://mcp.desearch.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DESEARCH_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+[Desearch Privacy Policy](https://www.desearch.ai/privacy) · [Desearch support](mailto:support@desearch.ai)
+
 ### OAuth sign-in
 
 Clients that follow the MCP authorization spec (2025-06-18) can sign in instead of sending a key on every request. Discovery documents:
