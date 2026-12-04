@@ -10,7 +10,7 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
-import { createDesearchApi, type DesearchApi } from "./desearch-api.js";
+import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi } from "./desearch-api.js";
 import {
     PEOPLE_EXPORT_DEFAULT_ROWS,
     PEOPLE_EXPORT_FORMATS,
@@ -201,6 +201,18 @@ function meteredClient(client: DesearchClient): DesearchClient {
 // desearch-js 1.5 publishes a default class. Node16 resolution types that package
 // as a module namespace, so the constructor is applied through a cast.
 const Desearch = DesearchImport as unknown as new (apiKey: string) => DesearchClient;
+
+/**
+ * The desearch-js client for a key, on the same host as the direct calls (DESEARCH_API_BASE).
+ * desearch-js 1.5 has no host option: its constructor sets `baseURL` to https://api.desearch.ai
+ * and each request goes to `${baseURL}${path}`, so the host is set after construction.
+ * test/api-base.test.mjs fails if a desearch-js release stops honouring it.
+ */
+function sdkClientFor(apiKey: string, baseUrl: string = DESEARCH_API_BASE_URL): DesearchClient {
+    const client = new Desearch(apiKey);
+    (client as unknown as { baseURL: string }).baseURL = baseUrl;
+    return client;
+}
 
 type ToolResult = {
     content: { type: "text"; text: string }[];
@@ -1052,7 +1064,7 @@ export function createDesearchMcpServer(
     companyClient?: CompanyClient,
     monitorClient?: MonitorClient
 ): McpServer {
-    const desearch = meteredClient(client ?? new Desearch(apiKey));
+    const desearch = meteredClient(client ?? sdkClientFor(apiKey));
     const api: DesearchApi = createDesearchApi(apiKey);
     const people = peopleClient ?? peopleClientFor(api);
     const companies = companyClient ?? companyClientFor(api);

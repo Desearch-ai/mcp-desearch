@@ -12,6 +12,7 @@ Monitors: a monthly spend limit (desearch-public-api #779, `docs/monitors.md` "M
 - Every version (package, `server.json`, the Gemini extension, the plugin manifests, and `SERVER_VERSION`) is 0.14.0.
 - Track mentions: people-facing words use the console's name for Monitors. The server instructions, the `monitor-create` description, the monitor tool titles (such as `Track Mentions: Create Monitor`), the docs, the plugin skill, and the manifest descriptions say Track mentions (posts, articles, videos, and ads that mention a brand, a competitor, or a topic); tool ids, arguments, error prefixes, the `/desearch/monitors` routes, and the Monitors API name are unchanged.
 - `search-api` is the main web search: the server instructions list it first, and they and the `ai-search` description call `ai-search` the older route, kept for existing users (prefer `search-api`, and `x-search` for X posts). `ai-search` keeps its name and arguments.
+- `DESEARCH_API_BASE` now also sets the host for the tools built on `desearch-js` (`ai-search`, the X tools, `web-search`, the links searches, `search`, `fetch`, `extract`, and `web-crawl`). Before, they always called `https://api.desearch.ai`, so with a staging host and a staging key every other tool worked and these failed with 401 `Invalid API key`. With the variable unset nothing changes.
 - Merge and publish only after #779 is live on `api.desearch.ai`: until then the API's monitor models refuse `monthly_limit_usd` with a 422.
 
 ## 0.13.0
