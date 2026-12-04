@@ -13,7 +13,7 @@ async function main(): Promise<void> {
         if (!Number.isInteger(port) || port < 0 || port > 65535) {
             throw new Error("PORT must be an integer between 0 and 65535");
         }
-        const host = process.env.HOST ?? "0.0.0.0";
+        const host = process.env.HOST ?? "127.0.0.1";
         await startHttpServer({ port, host });
         return;
     }
