@@ -22,9 +22,18 @@ import {
     codeTtlSec,
     getOAuthStore,
     refreshTtlSec,
+    NEVER,
+    NO_EXPIRY,
     type ClientRecord,
 } from "./store.js";
 import { checkDesearchApiKey } from "./validate-key.js";
+import {
+    iftttClientAuthenticated,
+    iftttClientRecord,
+    isIftttClientId,
+    isIftttRedirect,
+    presentedClient,
+} from "./ifttt-client.js";
 
 const MAX_STATE_LENGTH = 4096;
 const VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
@@ -45,9 +54,9 @@ const EXTRA_FORM_ACTION_ORIGINS: Readonly<Record<string, readonly string[]>> = {
  * validated callback origin plus known extra hops: ChatGPT's to the OpenAI platform
  * portal and MCPBundles' callback on to its Studio.
  */
-function contentSecurityPolicy(redirectUri?: string): string {
+function contentSecurityPolicy(redirectUri?: string, clientId?: string): string {
     const targets = ["'self'"];
-    if (redirectUri && isAllowedRedirectUri(redirectUri)) {
+    if (redirectUri && (isAllowedRedirectUri(redirectUri) || isIftttRedirect(clientId ?? "", redirectUri))) {
         try {
             const origin = new URL(redirectUri).origin;
             if (/^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin)) {
@@ -61,12 +70,12 @@ function contentSecurityPolicy(redirectUri?: string): string {
     return `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets.join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
 }
 
-export function htmlResponse(status: number, html: string, redirectUri?: string): Response {
+export function htmlResponse(status: number, html: string, redirectUri?: string, clientId?: string): Response {
     return new Response(html, {
         status,
         headers: {
             ...HTML_HEADERS,
-            "Content-Security-Policy": contentSecurityPolicy(redirectUri),
+            "Content-Security-Policy": contentSecurityPolicy(redirectUri, clientId),
         },
     });
 }
@@ -273,12 +282,19 @@ async function authorizeContext(
         }
         return htmlResponse(400, messagePage("Connect Desearch", "This sign-in link is missing a client or callback."));
     }
-    if (!isAllowedRedirectUri(query.redirectUri)) {
+    // The static IFTTT client is checked first and only for its one exact
+    // callback, which is not on the shared allow-list.
+    const ifttt = iftttClientRecord(query.clientId);
+    if (ifttt && !isIftttRedirect(query.clientId, query.redirectUri)) {
+        logRejectedRedirects("authorize", "not_registered", [query.redirectUri]);
+        return htmlResponse(400, messagePage("Connect Desearch", "This application is not registered for that callback."));
+    }
+    if (!ifttt && !isAllowedRedirectUri(query.redirectUri)) {
         logRejectedRedirects("authorize", "not_allowed", [query.redirectUri]);
         return htmlResponse(400, messagePage("Connect Desearch", "This callback URL is not allowed."));
     }
     const store = await getOAuthStore();
-    const client = await store.getClient(query.clientId);
+    const client = ifttt ?? (await store.getClient(query.clientId));
     if (!client || !client.redirectUris.some((uri) => redirectsMatch(uri, query.redirectUri))) {
         logRejectedRedirects("authorize", "not_registered", [query.redirectUri]);
         return htmlResponse(400, messagePage("Connect Desearch", "This application is not registered for that callback."));
@@ -302,7 +318,10 @@ async function authorizeContext(
     if (query.state.length > MAX_STATE_LENGTH) {
         return failAuthorize(request, client, fields, "invalid_request", "The state value is too long.");
     }
-    if (query.codeChallengeMethod !== "S256" || !VERIFIER_PATTERN.test(query.codeChallenge)) {
+    // PKCE is optional only for the confidential IFTTT client, which IFTTT
+    // calls without it. If IFTTT does send a challenge it must be S256.
+    const pkceOptional = Boolean(ifttt) && !query.codeChallenge && !query.codeChallengeMethod;
+    if (!pkceOptional && (query.codeChallengeMethod !== "S256" || !VERIFIER_PATTERN.test(query.codeChallenge))) {
         return failAuthorize(request, client, fields, "invalid_request", "PKCE S256 is required.");
     }
     const resource = query.resource || canonicalResource(request);
@@ -322,7 +341,7 @@ function failAuthorize(
 ): Response {
     if (
         client.redirectUris.some((uri) => redirectsMatch(uri, fields.redirectUri)) &&
-        isAllowedRedirectUri(fields.redirectUri)
+        (isAllowedRedirectUri(fields.redirectUri) || isIftttRedirect(client.clientId, fields.redirectUri))
     ) {
         return redirectBack(fields.redirectUri, publicOrigin(request), {
             error,
@@ -339,7 +358,7 @@ export async function showAuthorize(request: Request): Promise<Response> {
     if (context instanceof Response) {
         return context;
     }
-    return htmlResponse(200, authorizePage(context.fields), context.fields.redirectUri);
+    return htmlResponse(200, authorizePage(context.fields), context.fields.redirectUri, context.fields.clientId);
 }
 
 function authorizePostForbidden(request: Request): Response | null {
@@ -416,7 +435,7 @@ export async function submitAuthorize(request: Request): Promise<Response> {
     const apiKey = (form.get("api_key") ?? "").trim();
     const checked = await checkDesearchApiKey(apiKey);
     if (!checked.ok) {
-        return htmlResponse(400, authorizePage({ ...fields, error: checked.message }), fields.redirectUri);
+        return htmlResponse(400, authorizePage({ ...fields, error: checked.message }), fields.redirectUri, fields.clientId);
     }
     const code = randomToken(AUTH_CODE_PREFIX, 32);
     const store = await getOAuthStore();
@@ -460,7 +479,8 @@ async function issueTokens(
     scope: string,
     apiKeyCiphertext: string,
     familyId?: string,
-    issuedCode?: string
+    issuedCode?: string,
+    refreshTtl: number = refreshTtlSec()
 ): Promise<Response> {
     const store = await getOAuthStore();
     const family = familyId ?? randomToken("", 16);
@@ -473,7 +493,7 @@ async function issueTokens(
     const accessToken = randomToken(ACCESS_TOKEN_PREFIX, 32);
     const refreshToken = randomToken(REFRESH_TOKEN_PREFIX, 32);
     const accessExpires = Date.now() + accessTtlSec() * 1000;
-    const refreshExpires = Date.now() + refreshTtlSec() * 1000;
+    const refreshExpires = refreshTtl === NO_EXPIRY ? NEVER : Date.now() + refreshTtl * 1000;
     await store.saveAccess(accessToken, {
         clientId,
         resource,
@@ -481,7 +501,7 @@ async function issueTokens(
         apiKeyCiphertext,
         expiresAt: accessExpires,
         familyId: family,
-    });
+    }, refreshTtl);
     await store.saveRefresh(refreshToken, {
         clientId,
         resource,
@@ -489,7 +509,7 @@ async function issueTokens(
         apiKeyCiphertext,
         expiresAt: refreshExpires,
         familyId: family,
-    });
+    }, refreshTtl);
     if (await store.isFamilyRevoked(family)) {
         await store.revokeFamily(family);
         return oauthError(400, "invalid_grant", "The authorization code is invalid or was already used.");
@@ -508,26 +528,46 @@ export async function exchangeToken(request: Request): Promise<Response> {
     } catch {
         return oauthError(400, "invalid_request", "The token request could not be read.");
     }
+    // Client authentication applies to the confidential IFTTT client only.
+    // Public (dynamic) clients keep the old behaviour: client_id from the
+    // form, any client_secret or Authorization header ignored.
+    const formClientId = form.get("client_id") ?? "";
+    const presented = presentedClient(request, form);
+    const isIfttt = isIftttClientId(formClientId) || isIftttClientId(presented.clientId);
+    let clientId = formClientId;
+    if (isIfttt) {
+        if ("error" in presented) {
+            return oauthError(401, "invalid_client", presented.error);
+        }
+        if (!iftttClientAuthenticated(presented)) {
+            return oauthError(401, "invalid_client", "Client authentication failed.");
+        }
+        clientId = presented.clientId;
+    }
     const grant = form.get("grant_type");
     if (grant === "authorization_code") {
-        return exchangeCode(request, form);
+        return exchangeCode(request, form, clientId, isIfttt);
     }
     if (grant === "refresh_token") {
-        return exchangeRefresh(request, form);
+        return exchangeRefresh(request, form, clientId, isIfttt);
     }
     return oauthError(400, "unsupported_grant_type", "Supported grants are authorization_code and refresh_token.");
 }
 
-async function exchangeCode(request: Request, form: URLSearchParams): Promise<Response> {
+async function exchangeCode(
+    request: Request,
+    form: URLSearchParams,
+    clientId: string,
+    isIfttt: boolean
+): Promise<Response> {
     const code = form.get("code") ?? "";
-    const clientId = form.get("client_id") ?? "";
     const redirectUri = form.get("redirect_uri") ?? "";
     const verifier = form.get("code_verifier") ?? "";
     const resource = form.get("resource");
-    if (!code || !clientId || !redirectUri || !verifier) {
+    if (!code || !clientId || !redirectUri || (!verifier && !isIfttt)) {
         return oauthError(400, "invalid_request", "code, client_id, redirect_uri, and code_verifier are required.");
     }
-    if (!VERIFIER_PATTERN.test(verifier)) {
+    if (verifier && !VERIFIER_PATTERN.test(verifier)) {
         return oauthError(400, "invalid_grant", "code_verifier is not valid.");
     }
     const store = await getOAuthStore();
@@ -542,21 +582,50 @@ async function exchangeCode(request: Request, form: URLSearchParams): Promise<Re
     if (!resourcesMatch(pending.resource, canonicalResource(request))) {
         return oauthError(400, "invalid_target", "The authorization code was issued for a different resource.");
     }
-    const expected = s256Challenge(verifier);
-    if (!challengesMatch(expected, pending.codeChallenge)) {
-        return oauthError(400, "invalid_grant", "PKCE verification failed.");
+    // A code issued without a challenge exists only for the authenticated
+    // IFTTT client. Every other code is bound to its PKCE challenge.
+    if (pending.codeChallenge || !isIfttt) {
+        if (!verifier || !challengesMatch(s256Challenge(verifier), pending.codeChallenge)) {
+            return oauthError(400, "invalid_grant", "PKCE verification failed.");
+        }
     }
-    return issueTokens(pending.clientId, pending.resource, pending.scope, pending.apiKeyCiphertext, undefined, code);
+    return issueTokens(
+        pending.clientId,
+        pending.resource,
+        pending.scope,
+        pending.apiKeyCiphertext,
+        undefined,
+        code,
+        // IFTTT: refresh tokens must have no time-based expiry.
+        isIfttt ? NO_EXPIRY : refreshTtlSec()
+    );
 }
 
-async function exchangeRefresh(request: Request, form: URLSearchParams): Promise<Response> {
+async function exchangeRefresh(
+    request: Request,
+    form: URLSearchParams,
+    clientId: string,
+    isIfttt: boolean
+): Promise<Response> {
     const refreshToken = form.get("refresh_token") ?? "";
-    const clientId = form.get("client_id") ?? "";
     const resource = form.get("resource");
     if (!refreshToken || !clientId) {
         return oauthError(400, "invalid_request", "refresh_token and client_id are required.");
     }
     const store = await getOAuthStore();
+    if (isIfttt) {
+        if (resource && !resourcesMatch(resource, canonicalResource(request))) {
+            return oauthError(400, "invalid_target", "The resource does not match the refresh token.");
+        }
+        const refreshed = await store.refreshInPlace(refreshToken, {
+            clientId,
+            canonicalResource: canonicalResource(request),
+        });
+        if (!refreshed.ok) {
+            return oauthError(400, refreshed.error, refreshed.description);
+        }
+        return tokenResponse(refreshed.accessToken, refreshed.refreshToken, refreshed.scope, refreshed.expiresIn);
+    }
     const rotated = await store.rotateRefresh(refreshToken, {
         clientId,
         canonicalResource: canonicalResource(request),

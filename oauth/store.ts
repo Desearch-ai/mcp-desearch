@@ -18,7 +18,8 @@ export interface ClientRecord {
     clientId: string;
     clientName: string;
     redirectUris: string[];
-    tokenEndpointAuthMethod: "none";
+    /** "client_secret" is only the static IFTTT client (oauth/ifttt-client.ts). */
+    tokenEndpointAuthMethod: "none" | "client_secret";
     createdAt: number;
 }
 
@@ -39,6 +40,8 @@ export interface AccessRecord {
     apiKeyCiphertext: string;
     expiresAt: number;
     familyId: string;
+    /** Set only on the IFTTT test/setup token: its sample query uses seeded rows. */
+    iftttSample?: boolean;
 }
 
 export interface RefreshRecord {
@@ -84,6 +87,7 @@ export interface ClaimRefreshResult {
 export interface Kv {
     get(key: string): Promise<string | null>;
     getDel(key: string): Promise<string | null>;
+    /** ttlSec 0 (NO_EXPIRY) stores the value with no expiry. */
     set(key: string, value: string, ttlSec: number): Promise<void>;
     del(key: string): Promise<void>;
     consumeAuthCode(codeKey: string, tombstoneKey: string, now: number, tombTtlSec: number): Promise<ConsumeCodeResult>;
@@ -112,6 +116,13 @@ export function refreshTtlSec(): number {
 export function codeTtlSec(): number {
     return positiveInt(process.env.OAUTH_CODE_TTL_SEC, 300, 30, 600);
 }
+
+const MAX_FAMILY_ACCESS_KEYS = 200;
+
+/** Store TTL meaning "never expires" (IFTTT refresh grants: only revocation ends them). */
+export const NO_EXPIRY = 0;
+/** expiresAt for records with no expiry (JSON-safe, unlike Infinity). */
+export const NEVER = Number.MAX_SAFE_INTEGER;
 
 export class KvOAuthStore {
     constructor(private readonly kv: Kv) {}
@@ -177,10 +188,10 @@ export class KvOAuthStore {
         return result === "committed";
     }
 
-    async saveAccess(token: string, record: AccessRecord): Promise<void> {
+    async saveAccess(token: string, record: AccessRecord, familyTtlSec: number = refreshTtlSec()): Promise<void> {
         const key = PREFIX + "access:" + sha256(token);
         await this.kv.set(key, JSON.stringify(record), accessTtlSec());
-        await this.remember(record.familyId, "accessKeys", key);
+        await this.remember(record.familyId, "accessKeys", key, familyTtlSec);
     }
 
     async getAccess(token: string): Promise<AccessRecord | null> {
@@ -196,10 +207,60 @@ export class KvOAuthStore {
         return record;
     }
 
-    async saveRefresh(token: string, record: RefreshRecord): Promise<void> {
+    async saveRefresh(token: string, record: RefreshRecord, ttlSec: number = refreshTtlSec()): Promise<void> {
         const key = PREFIX + "refresh:" + sha256(token);
-        await this.kv.set(key, JSON.stringify(record), refreshTtlSec());
-        await this.remember(record.familyId, "refreshKeys", key);
+        await this.kv.set(key, JSON.stringify(record), ttlSec);
+        await this.remember(record.familyId, "refreshKeys", key, ttlSec);
+    }
+
+    /**
+     * Refresh without rotation, for the IFTTT client only. IFTTT requires that
+     * a refresh token has no time-based expiry and that the previous one keeps
+     * working after a refresh, so the same refresh token is returned and it is
+     * stored with no expiry. Reuse is not a replay signal here. Revoking the
+     * family deletes it, and a revoked family is refused.
+     */
+    async refreshInPlace(
+        token: string,
+        options: { clientId: string; canonicalResource: string }
+    ): Promise<
+        | { ok: true; accessToken: string; refreshToken: string; scope: string; expiresIn: number }
+        | { ok: false; error: "invalid_grant" | "invalid_target"; description: string }
+    > {
+        const invalid = {
+            ok: false as const,
+            error: "invalid_grant" as const,
+            description: "The refresh token is invalid or was already used.",
+        };
+        const key = PREFIX + "refresh:" + sha256(token);
+        const record = readJson<RefreshRecord>(await this.kv.get(key));
+        if (!record || record.expiresAt <= Date.now() || record.clientId !== options.clientId) {
+            return invalid;
+        }
+        if (!resourcesMatch(record.resource, options.canonicalResource)) {
+            return {
+                ok: false,
+                error: "invalid_target",
+                description: "The refresh token was issued for a different resource.",
+            };
+        }
+        if (await this.isFamilyRevoked(record.familyId)) {
+            return invalid;
+        }
+        const accessToken = randomToken(ACCESS_TOKEN_PREFIX, 32);
+        await this.saveAccess(accessToken, {
+            clientId: record.clientId,
+            resource: record.resource,
+            scope: record.scope,
+            apiKeyCiphertext: record.apiKeyCiphertext,
+            expiresAt: Date.now() + accessTtlSec() * 1000,
+            familyId: record.familyId,
+        }, NO_EXPIRY);
+        if (await this.isFamilyRevoked(record.familyId)) {
+            await this.revokeFamily(record.familyId);
+            return invalid;
+        }
+        return { ok: true, accessToken, refreshToken: token, scope: record.scope, expiresIn: accessTtlSec() };
     }
 
     /**
@@ -291,6 +352,11 @@ export class KvOAuthStore {
         };
     }
 
+    /** Key-value access for the IFTTT trigger timeline (same backend and prefix rules). */
+    triggerKv(): Pick<Kv, "get" | "set" | "del" | "increment"> {
+        return this.kv;
+    }
+
     async isFamilyRevoked(familyId: string): Promise<boolean> {
         return (await this.kv.get(REVOKED_PREFIX + familyId)) === "1";
     }
@@ -313,15 +379,28 @@ export class KvOAuthStore {
     private async remember(
         familyId: string,
         field: "accessKeys" | "refreshKeys",
-        key: string
+        key: string,
+        ttlSec: number = refreshTtlSec()
     ): Promise<void> {
         const familyKey = FAMILY_PREFIX + familyId;
         const family = readJson<FamilyRecord>(await this.kv.get(familyKey)) ?? {
             accessKeys: [],
             refreshKeys: [],
         };
-        family[field].push(key);
-        await this.kv.set(familyKey, JSON.stringify(family), refreshTtlSec());
+        if (!family[field].includes(key)) {
+            family[field].push(key);
+        }
+        // A long-lived (IFTTT) family adds one access key per refresh. Older
+        // access keys have already expired (access TTL is at most a day), so
+        // keep the list bounded. Family revocation is also checked on use.
+        if (family.accessKeys.length > MAX_FAMILY_ACCESS_KEYS) {
+            family.accessKeys = family.accessKeys.slice(-MAX_FAMILY_ACCESS_KEYS);
+        }
+        await this.kv.set(
+            familyKey,
+            JSON.stringify(family),
+            ttlSec === NO_EXPIRY ? NO_EXPIRY : Math.max(ttlSec, refreshTtlSec())
+        );
     }
 
     async revokeFamily(familyId: string): Promise<void> {
@@ -481,7 +560,7 @@ class MemoryKv implements Kv {
     }
 
     private setSync(key: string, value: string, ttlSec: number): void {
-        this.rows.set(key, { value, expiresAt: Date.now() + ttlSec * 1000 });
+        this.rows.set(key, { value, expiresAt: ttlSec === NO_EXPIRY ? NEVER : Date.now() + ttlSec * 1000 });
     }
 
     private revokeFamilySync(familyId: string): void {
@@ -504,7 +583,7 @@ class MemoryKv implements Kv {
 interface RedisLike {
     get(key: string): Promise<string | null>;
     getDel(key: string): Promise<string | null>;
-    set(key: string, value: string, options: { EX: number }): Promise<unknown>;
+    set(key: string, value: string, options?: { EX: number }): Promise<unknown>;
     del(key: string): Promise<unknown>;
     eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
 }
@@ -641,6 +720,10 @@ class RedisKv implements Kv {
     }
 
     async set(key: string, value: string, ttlSec: number): Promise<void> {
+        if (ttlSec === NO_EXPIRY) {
+            await this.client.set(key, value);
+            return;
+        }
         await this.client.set(key, value, { EX: ttlSec });
     }
 
