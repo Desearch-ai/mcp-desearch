@@ -291,6 +291,11 @@ export class KvOAuthStore {
         };
     }
 
+    /** Key-value access for the HubSpot app (hubspot/http.ts): same backend, its own `desearch:hubspot:` keys. */
+    hubspotKv(): Pick<Kv, "get" | "getDel" | "set" | "del"> {
+        return this.kv;
+    }
+
     async isFamilyRevoked(familyId: string): Promise<boolean> {
         return (await this.kv.get(REVOKED_PREFIX + familyId)) === "1";
     }

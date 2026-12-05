@@ -1,0 +1,11 @@
+{
+  "uid": "desearch_research_card",
+  "type": "card",
+  "config": {
+    "name": "Desearch research",
+    "description": "Top web pages and recent X posts about this company or contact, from Desearch.",
+    "location": "crm.record.tab",
+    "entrypoint": "/app/cards/DesearchResearch.tsx",
+    "objectTypes": ["companies", "contacts"]
+  }
+}
