@@ -820,17 +820,6 @@ export async function handleHubspotHttp(request: Request): Promise<Response | nu
             }
             return route === "oauth/install" ? await handleInstall(request) : await handleCallback(request);
         }
-        if (route === "debug-url") {
-            // TEMPORARY (T-2300 live debug, removed in the next commit): no secrets.
-            return json(200, {
-                requestUrl: request.url,
-                route,
-                query,
-                publicUri: `${publicOrigin(request)}/hubspot/${route}${query ? `?${query}` : ""}`,
-                hasSig: Boolean(request.headers.get("x-hubspot-signature-v3")),
-                ts: request.headers.get("x-hubspot-request-timestamp"),
-            });
-        }
         if (route === "sweep") {
             return await handleSweep(request);
         }

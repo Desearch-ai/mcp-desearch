@@ -391,6 +391,27 @@ test("signed routes: the Vercel rewrite URL verifies against the public URL HubS
     assert.deepEqual(await res.json(), { installed: true, keyConfigured: false, keySavedAt: null });
 });
 
+test("vercel.json: the HubSpot rewrite adds only hubspot_path (an extra capture param breaks signature v3)", () => {
+    const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url)));
+    const rules = config.rewrites.filter((r) => r.source.startsWith("/hubspot"));
+    assert.deepEqual(rules, [{ source: "/hubspot/:hubspot_path*", destination: "/api/hubspot" }]);
+});
+
+test("signed routes: the URL exactly as Vercel delivered it on the Preview (12-06) verifies", async (t) => {
+    setup(t);
+    await installed();
+    // Live shape: http scheme, deployment path, original query, then hubspot_path appended by the rewrite.
+    const query = signedQuery();
+    const res = await signed("GET", "settings", undefined, {
+        requestUrl: `http://mcp.example.test/api/hubspot?${query}&hubspot_path=settings`,
+    });
+    assert.equal(res.status, 200);
+    const withExtra = await signed("GET", "settings", undefined, {
+        requestUrl: `http://mcp.example.test/api/hubspot?${query}&hubspot_path=settings&path=settings`,
+    });
+    assert.equal(withExtra.status, 401, "an unexpected extra parameter is not silently dropped");
+});
+
 // ---------- settings key ----------
 
 test("settings key: checked, sealed per portal, never returned; rejected key not stored; delete removes it", async (t) => {
