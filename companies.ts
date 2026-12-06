@@ -50,6 +50,10 @@ export const COMPANY_ROLES = [
     "president",
     "owner",
     "managing_director",
+    // Looked for only when asked: an editor or author (a byline) for content sites, a partner at an investment firm.
+    "editor",
+    "author",
+    "partner",
 ] as const;
 export type CompanyRole = (typeof COMPANY_ROLES)[number];
 

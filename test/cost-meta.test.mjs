@@ -73,6 +73,9 @@ test("bare-list X bodies (x-search, x-posts-by-user) carry cost_usd and usage_co
         assert.equal(search.isError, undefined);
         assert.deepEqual(search._meta, { cost_usd: 0.0015, usage_count: 10 });
         assert.deepEqual(JSON.parse(search.content[0].text), [POST], "content is the body, unchanged");
+        // The price also comes as one line the model can read, since some clients drop _meta.
+        assert.equal(search.content.length, 2);
+        assert.equal(search.content[1].text, "Cost of this call: $0.0015 from the Desearch balance.");
         assert.equal(search.structuredContent, undefined);
 
         mock.reply("/twitter/post/user", 200, [POST, { ...POST, id: "2" }], costHeaders("0.0045", 30));
@@ -124,6 +127,8 @@ test("search and fetch (structuredContent with an output schema) also carry _met
         const fetched = await client.callTool({ name: "fetch", arguments: { id: "https://desearch.ai" } });
         assert.equal(fetched.isError, undefined);
         assert.deepEqual(fetched._meta, { cost_usd: 0.0005, usage_count: 1 });
+        // Claude Code reads only structuredContent: the cost is in its metadata too.
+        assert.equal(fetched.structuredContent.metadata.cost, "$0.0005 from the Desearch balance");
     });
 });
 
@@ -153,6 +158,7 @@ test("a $0 response reports cost_usd 0; no cost headers means no _meta", async (
         mock.reply("/twitter/trends", 200, { trends: [] });
         const unbilled = await client.callTool({ name: "x-trends", arguments: { woeid: 1 } });
         assert.equal(unbilled._meta, undefined);
+        assert.equal(unbilled.content.some((part) => part.text?.startsWith("Cost of this call")), false);
     });
 });
 

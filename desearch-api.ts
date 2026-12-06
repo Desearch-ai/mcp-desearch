@@ -1,5 +1,5 @@
 import { fetch } from "undici";
-import { recordCostHeaders } from "./cost-meta.js";
+import { recordResponseCost } from "./cost-meta.js";
 
 /**
  * Direct calls to the Desearch API for routes desearch-js 1.5 does not cover
@@ -46,12 +46,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The API's `detail` (plus the task status People Search adds on a 409), or the start of the body. */
+/**
+ * The API's `detail` (plus the task status People Search adds on a 409, and the
+ * machine-readable `error_code` some errors carry next to it), or the start of the body.
+ */
 export function errorDetail(data: unknown, text: string): string {
     if (isPlainObject(data) && data.detail !== undefined) {
-        const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+        let detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
         const task = isPlainObject(data.task) ? data.task : undefined;
-        return typeof task?.status === "string" ? `${detail} Task status: ${task.status}.` : detail;
+        if (typeof task?.status === "string") {
+            detail = `${detail} Task status: ${task.status}.`;
+        }
+        return typeof data.error_code === "string" && data.error_code
+            ? `${detail} (error_code: ${data.error_code})`
+            : detail;
     }
     return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
@@ -98,7 +106,7 @@ export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${errorDetail(data, text)}`);
         }
-        recordCostHeaders(response.headers);
+        recordResponseCost(response.headers, data);
         return { status: response.status, data, text, headers: response.headers };
     };
 }
