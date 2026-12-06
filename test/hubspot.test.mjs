@@ -373,7 +373,9 @@ test("signed routes: HUBSPOT_APP_ID pins the calling app", async (t) => {
     setup(t);
     await installed();
     process.env.HUBSPOT_APP_ID = "999";
-    assert.equal((await signed("GET", "settings")).status, 401);
+    const wrong = await signed("GET", "settings");
+    assert.equal(wrong.status, 401);
+    assert.deepEqual(await wrong.json(), { error: "wrong_app" });
     process.env.HUBSPOT_APP_ID = "555";
     assert.equal((await signed("GET", "settings")).status, 200);
 });

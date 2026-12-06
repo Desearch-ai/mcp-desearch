@@ -21,6 +21,14 @@ const DesearchSettings = () => {
   const load = async () => {
     try {
       const response = await hubspot.fetch(`${BACKEND}/settings`, { method: "GET" });
+      if (!response.ok) {
+        setStatus(null);
+        setMessage({
+          variant: "danger",
+          text: `Desearch could not check this account (HTTP ${response.status}). Reload the page; if it persists, contact support@desearch.ai.`,
+        });
+        return;
+      }
       setStatus((await response.json()) as Status);
     } catch {
       setMessage({ variant: "danger", text: "Desearch could not be reached. Reload the page to try again." });

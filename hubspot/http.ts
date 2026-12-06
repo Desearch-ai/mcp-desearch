@@ -428,12 +428,14 @@ async function verifySigned(
         timestamp: request.headers.get("x-hubspot-request-timestamp"),
     });
     if (!check.ok) {
+        console.error(`hubspot: ${route} signature rejected (${check.reason})`);
         return { ok: false, response: json(401, { error: "invalid_signature" }) };
     }
     const params = new URLSearchParams(query);
     const appId = env("HUBSPOT_APP_ID");
     if (appId && params.get("appId") !== appId) {
-        return { ok: false, response: json(401, { error: "invalid_signature" }) };
+        console.error(`hubspot: ${route} signed for another app id`);
+        return { ok: false, response: json(401, { error: "wrong_app" }) };
     }
     const portalId = params.get("portalId") ?? "";
     return { ok: true, ctx: { portalId, body } };
