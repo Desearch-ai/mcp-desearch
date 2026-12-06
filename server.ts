@@ -95,7 +95,7 @@ import { agentsConfig, createAgentsClient, type AgentsClient } from "./agents-cl
 import { AGENT_INSTRUCTIONS, AGENT_LEAD, AGENT_PROMPTS, registerAgentTools } from "./agents-tools.js";
 
 export const SERVER_NAME = "Desearch";
-export const SERVER_VERSION = "0.13.0";
+export const SERVER_VERSION = "0.14.0";
 export const SERVER_TITLE = "Desearch";
 export const SERVER_WEBSITE_URL = "https://www.desearch.ai";
 

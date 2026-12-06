@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 Sign-in without an API key, off by default. Tool names are unchanged (52 tools).
 
@@ -25,8 +25,6 @@ Sign-in without an API key, off by default. Tool names are unchanged (52 tools).
 - Streamable HTTP (`--http` or `MCP_TRANSPORT=http`) now listens on `127.0.0.1` unless `HOST` is set. It used to listen on every interface (`0.0.0.0`). The Docker image sets `HOST=0.0.0.0` itself, so `docker run -p 3000:3000 <image> node build/index.js --http` works as before. A long-lived Node host that serves other machines has to set `HOST=0.0.0.0` (or the interface to listen on). Stdio and the Vercel deployment are not affected.
 - Smithery: the README link, the `@smithery/cli` install commands, and `smithery.yaml` are removed. Smithery closed its hosted proxy, accounts, and CLI on 2026-10-31, so the old listing and those commands no longer work.
 - Dependencies: the lockfile moves `@modelcontextprotocol/sdk` to 1.32.2, `undici` to 7.30.5, and nine transitive packages to patched releases, and `package.json` no longer allows the affected `@modelcontextprotocol/sdk` (below 1.31.1) and `undici` (below 7.30.1) versions. That clears ten of the eleven `npm audit` advisories. The remaining one (`zod`, GHSA-mrhx-c7xc-m3w5) is fixed only in zod 4 and is left for a separate change.
-
-## Unreleased (0.14.0)
 
 Monitors: a monthly spend limit (desearch-public-api #779, `docs/monitors.md` "Monthly spend limit"). No new tools (52 in total).
 
