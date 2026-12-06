@@ -1,10 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
+Monitors: a monthly spend limit (desearch-public-api #779, `docs/monitors.md` "Monthly spend limit"). No new tools (52 in total).
+
+- `monitor-create` and `monitor-update` take `monthly_limit_usd`: the most a monitor may spend in a calendar month (UTC), 1 to 10,000 USD with at most 2 decimals. It is checked before the request (the 2-decimal rule as a refinement, not an advertised `multipleOf`) and sent only when the caller sets it, so API defaults apply and a monitor without it has no limit.
+- `monitor-update` removes the limit with `remove_monthly_limit: true`, which sends `monthly_limit_usd: null`. A null tool argument means "omitted" on this server (some clients send every omitted argument as null), so a null `monthly_limit_usd` keeps the limit, as `remove_webhook` does for the webhook. Sending both is refused before the request.
+- The create, update, trigger, get, and list descriptions explain the rule: a run that could take this month's spend past the limit does not start, is recorded as failed with `fail_reason: monthly_limit_reached`, holds and charges nothing, sends `monitor.run.failed` to the webhook, and pauses the monitor (`paused_reason: monthly_limit`) until the 1st (UTC), when it starts again by itself. Raising or removing the limit starts it at once. The monitor view's `monthly_limit_usd`, `spent_this_month_usd`, and `items_this_month` pass through.
+- API errors now end with ` (error_code: <code>)` when the API sends one, so `monitor-trigger` reports 409 `monthly_limit_reached` and `monitor-create` and `monitor-update` report 422 `monthly_limit_below_run` (a limit below `max_run_cost_usd`). Other routes that send `error_code` gain the same suffix.
+- The `next` hint of a monitor paused at its limit says it starts again on the 1st, and a run refused at the limit says nothing was held or charged (other failed runs keep "billed only for what it used").
+- Every version (package, `server.json`, the Gemini extension, the plugin manifests, and `SERVER_VERSION`) is 0.14.0.
+- Track mentions: people-facing words use the console's name for Monitors. The server instructions, the `monitor-create` description, the monitor tool titles (such as `Track Mentions: Create Monitor`), the docs, the plugin skill, and the manifest descriptions say Track mentions (posts, articles, videos, and ads that mention a brand, a competitor, or a topic); tool ids, arguments, error prefixes, the `/desearch/monitors` routes, and the Monitors API name are unchanged.
+- `search-api` is the main web search: the server instructions list it first, and they and the `ai-search` description call `ai-search` the older route, kept for existing users (prefer `search-api`, and `x-search` for X posts). `ai-search` keeps its name and arguments.
+- `DESEARCH_API_BASE` now also sets the host for the tools built on `desearch-js` (`ai-search`, the X tools, `web-search`, the links searches, `search`, `fetch`, `extract`, and `web-crawl`). Before, they always called `https://api.desearch.ai`, so with a staging host and a staging key every other tool worked and these failed with 401 `Invalid API key`. With the variable unset nothing changes.
 - Streamable HTTP (`--http` or `MCP_TRANSPORT=http`) now listens on `127.0.0.1` unless `HOST` is set. It used to listen on every interface (`0.0.0.0`). The Docker image sets `HOST=0.0.0.0` itself, so `docker run -p 3000:3000 <image> node build/index.js --http` works as before. A long-lived Node host that serves other machines has to set `HOST=0.0.0.0` (or the interface to listen on). Stdio and the Vercel deployment are not affected.
 - Smithery: the README link, the `@smithery/cli` install commands, and `smithery.yaml` are removed. Smithery closed its hosted proxy, accounts, and CLI on 2026-10-31, so the old listing and those commands no longer work.
 - Dependencies: the lockfile moves `@modelcontextprotocol/sdk` to 1.32.2, `undici` to 7.30.5, and nine transitive packages to patched releases, and `package.json` no longer allows the affected `@modelcontextprotocol/sdk` (below 1.31.1) and `undici` (below 7.30.1) versions. That clears ten of the eleven `npm audit` advisories. The remaining one (`zod`, GHSA-mrhx-c7xc-m3w5) is fixed only in zod 4 and is left for a separate change.
+- Merge and publish only after #779 is live on `api.desearch.ai`: until then the API's monitor models refuse `monthly_limit_usd` with a 422.
 
 ## 0.13.0
 
