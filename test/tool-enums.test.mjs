@@ -261,7 +261,7 @@ test("people tools advertise the People Search API enums", async () => {
 
 // Values from desearch-public-api: model/companies.py (Role, Requirement, TaskStatus reused
 // from model/people.py) and routers/companies.py (TYPE_SERVICES).
-const COMPANY_ROLE_ENUM = ["ceo", "founder", "cto", "cfo", "coo", "cmo", "president", "owner", "managing_director"];
+const COMPANY_ROLE_ENUM = ["ceo", "founder", "cto", "cfo", "coo", "cmo", "president", "owner", "managing_director", "editor", "author", "partner"];
 const COMPANY_REQUIRE_ENUM = ["email", "phone", "linkedin", "leader", "leader_email"];
 
 test("company tools advertise the Company Search API enums", async () => {
@@ -356,6 +356,7 @@ test("monitor tools advertise the Monitors API enums and argument names", async 
             "meta_ads_count",
             "metadata",
             "min_score",
+            "monthly_limit_usd",
             "name",
             "reddit_subreddits",
             "sources",
@@ -377,7 +378,7 @@ test("monitor tools advertise the Monitors API enums and argument names", async 
         assert.deepEqual(Object.keys(byName["monitor-create"]).sort(), [...settings, "query", "run_now"].sort());
         assert.deepEqual(
             Object.keys(byName["monitor-update"]).sort(),
-            [...settings, "monitor_id", "query", "remove_webhook", "status"].sort()
+            [...settings, "monitor_id", "query", "remove_monthly_limit", "remove_webhook", "status"].sort()
         );
         for (const name of ["monitor-create", "monitor-update"]) {
             assert.deepEqual(byName[name].sources.items.enum, MONITOR_SOURCE_ENUM, name);
@@ -390,6 +391,11 @@ test("monitor tools advertise the Monitors API enums and argument names", async 
             assert.equal(byName[name].metadata.type, "object", name);
             assert.deepEqual(byName[name].tiktok_count.enum, [10, 20, 30], name);
             assert.deepEqual(byName[name].meta_ads_count.enum, [10, 20, 30], name);
+            // model/monitors.py MONTHLY_LIMIT_USD; the 2-decimal rule is a refinement, not multipleOf.
+            assert.equal(byName[name].monthly_limit_usd.type, "number", name);
+            assert.equal(byName[name].monthly_limit_usd.minimum, 1, name);
+            assert.equal(byName[name].monthly_limit_usd.maximum, 10000, name);
+            assert.equal(Object.hasOwn(byName[name].monthly_limit_usd, "multipleOf"), false, name);
             for (const list of [
                 "x_accounts",
                 "reddit_subreddits",
