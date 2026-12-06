@@ -19,7 +19,7 @@
         { "source": "/register", "destination": "/api/oauth-register" },
         { "source": "/authorize", "destination": "/api/oauth-authorize" },
         { "source": "/token", "destination": "/api/oauth-token" },
-        { "source": "/hubspot/:path*", "destination": "/api/hubspot?hubspot_path=:path*" }
+        { "source": "/hubspot/:hubspot_path*", "destination": "/api/hubspot" }
     ],
     "headers": [
         {
