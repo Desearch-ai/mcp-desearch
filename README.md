@@ -15,7 +15,6 @@ Local: `npx -y desearch-mcp-server@latest` with env `DESEARCH_API_KEY`.
 ## Find Desearch on
 
 - [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Desearch-ai/mcp-desearch)
-- [Smithery](https://smithery.ai/servers/desearch/desearch)
 - [Glama](https://glama.ai/mcp/servers/Desearch-ai/mcp-desearch)
 - [VoltAgent official MCP servers](https://github.com/VoltAgent/official-mcp-servers#search-and-research)
 - [Gemini CLI extensions](https://geminicli.com/extensions/)
@@ -551,20 +550,6 @@ gemini extensions install https://github.com/Desearch-ai/mcp-desearch
 
 To change the key later, run `gemini extensions config desearch`. AI agents such as Cline can follow [llms-install.md](llms-install.md) to set up the server.
 
-### Using Smithery
-
-To install the Desearch MCP server for Claude Desktop automatically via [Smithery](https://smithery.ai/servers/desearch/desearch):
-
-```bash
-npx -y @smithery/cli install desearch/desearch --client claude
-```
-
-Or for Cursor IDE:
-
-```bash
-npx -y @smithery/cli install desearch/desearch --client cursor
-```
-
 ### Windsurf
 
 Windsurf's Cascade agent reads MCP servers from `mcp_config.json` under the `mcpServers` key. Open it from the Cascade panel: click the `...` (Actions) menu, then `Open MCP config file`. Windsurf builds use `~/.codeium/windsurf/mcp_config.json` (on Windows, `%USERPROFILE%\.codeium\windsurf\mcp_config.json`). Newer builds may open `~/.config/devin/mcp_config.json` instead (Windows: `%APPDATA%\devin\mcp_config.json`); edit whichever file that action opens.
@@ -722,7 +707,7 @@ For the changes to take effect:
 
 ## Remote Streamable HTTP
 
-The same server can run over MCP Streamable HTTP for a remote client. Local stdio (`desearch-mcp-server`, Smithery) is unchanged and still reads `DESEARCH_API_KEY` from the environment.
+The same server can run over MCP Streamable HTTP for a remote client. Local stdio (`desearch-mcp-server`) is unchanged and still reads `DESEARCH_API_KEY` from the environment.
 
 Remote requests do not use that environment variable. Discovery does not need a key: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `prompts/list`, `resources/list`, and `resources/templates/list` return 200 so a marketplace scanner can read the tool list. `tools/call` and every other method still require the caller's own Desearch API key, the same key from [console.desearch.ai/api-keys](https://console.desearch.ai/api-keys):
 
@@ -752,6 +737,29 @@ Cursor, or any remote MCP client:
     }
 }
 ```
+
+### Kiro IDE
+
+1. Create an API key in the [Desearch Console](https://console.desearch.ai/api-keys) and set `DESEARCH_API_KEY` in the environment that launches Kiro.
+2. Open [Add to Kiro](https://kiro.dev/launch/mcp/add?name=desearch&config=%7B%22url%22%3A%22https%3A%2F%2Fmcp.desearch.ai%2Fmcp%22%2C%22headers%22%3A%7B%22Authorization%22%3A%22Bearer%20%24%7BDESEARCH_API_KEY%7D%22%7D%7D) and confirm the server configuration in the IDE. Approve `DESEARCH_API_KEY` for expansion if Kiro prompts you.
+3. Check that `desearch` is connected in Kiro's MCP panel. Ask Kiro to use the `search-api` tool to search for “Desearch MCP”.
+
+To configure the server manually, add this entry to your user MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "desearch": {
+      "url": "https://mcp.desearch.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DESEARCH_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+[Desearch Privacy Policy](https://www.desearch.ai/privacy) · [Desearch support](mailto:support@desearch.ai)
 
 ### OAuth sign-in
 
@@ -837,7 +845,7 @@ npm run build
 npm run start:http
 ```
 
-This listens on `0.0.0.0:3000` (`PORT` and `HOST` override that). `MCP_TRANSPORT=http` is the same as `--http`.
+This listens on `127.0.0.1:3000`, so only this machine can reach it. `PORT` and `HOST` override that; set `HOST=0.0.0.0` to accept connections from other machines. `MCP_TRANSPORT=http` is the same as `--http`.
 
 ```bash
 curl -sS http://127.0.0.1:3000/mcp \
@@ -862,9 +870,9 @@ Cursor (or any remote MCP client):
 }
 ```
 
-The image default is stdio MCP (`node build/index.js`). Registries such as Glama start the container and speak MCP on stdin/stdout, so the image does not pass `--http` unless you override it. Stdio requires `DESEARCH_API_KEY`. Smithery does not use this image command; `smithery.yaml` starts `node build/index.js` and injects `DESEARCH_API_KEY` itself.
+The image default is stdio MCP (`node build/index.js`). Registries such as Glama start the container and speak MCP on stdin/stdout, so the image does not pass `--http` unless you override it. Stdio requires `DESEARCH_API_KEY`.
 
-Streamable HTTP is an override. Replace the command with `--http`, or set `MCP_TRANSPORT=http` and keep the default command. The image still exposes port 3000 for that mode.
+Streamable HTTP is an override. Replace the command with `--http`, or set `MCP_TRANSPORT=http` and keep the default command. The image still exposes port 3000 for that mode and sets `HOST=0.0.0.0`, so the published port answers from outside the container.
 
 ```bash
 docker build -t desearch-mcp .
@@ -888,7 +896,7 @@ No server-side Desearch API key is required in the Vercel project. After deploy,
 
 `https://mcp.desearch.ai/mcp` is the public hostname. This repo does not create DNS records. Clients send `Authorization: Bearer <DESEARCH_API_KEY>` (preferred). The `x-api-key` header is also accepted.
 
-The same `node build/index.js --http` process is the fallback if you would rather run a long-lived Node host instead of Vercel. The Docker image defaults to stdio; pass `--http` or set `MCP_TRANSPORT=http` to serve Streamable HTTP from it.
+The same `node build/index.js --http` process is the fallback if you would rather run a long-lived Node host instead of Vercel. Outside Docker it listens on `127.0.0.1` unless you set `HOST` (for example `HOST=0.0.0.0`). The Docker image defaults to stdio; pass `--http` or set `MCP_TRANSPORT=http` to serve Streamable HTTP from it.
 
 ### OpenAI Apps domain verification
 

@@ -1250,7 +1250,7 @@ test("MCPBundles callback rule accepts any lower-case 8-hex desearch id and the 
                 assert.equal(page.status, 200, callback);
                 assert.match(
                     page.headers.get("content-security-policy") ?? "",
-                    /form-action 'self' https:\/\/api\.mcpbundles\.com(?:;|$)/
+                    /form-action 'self' https:\/\/api\.mcpbundles\.com https:\/\/www\.mcpbundles\.com(?:;|$)/
                 );
                 await page.text();
             }
@@ -1548,7 +1548,7 @@ test("early callback 400s at /register and /authorize write one bounded event ea
     }
 });
 
-test("authorize CSP allows the platform hop only for ChatGPT callbacks", async () => {
+test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
         const { challenge } = pkce();
@@ -1559,6 +1559,8 @@ test("authorize CSP allows the platform hop only for ChatGPT callbacks", async (
             ["https://claude.com/api/mcp/auth_callback", "https://claude.com"],
             ["http://127.0.0.1:4312/callback", "http://127.0.0.1:4312"],
             [APPS_SCRIPT_CALLBACK, "https://script.google.com"],
+            [MCPBUNDLES_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
+            [MCPBUNDLES_LISTING_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
         ];
         for (const [redirectUri, targets] of cases) {
             const client = await register(server.port, redirectUri);
@@ -1588,9 +1590,51 @@ test("authorize CSP allows the platform hop only for ChatGPT callbacks", async (
             if (new URL(redirectUri).hostname !== "chatgpt.com") {
                 assert.equal(csp.includes("platform.openai.com"), false);
             }
+            if (new URL(redirectUri).hostname !== "api.mcpbundles.com") {
+                assert.equal(csp.includes("mcpbundles.com"), false);
+            }
             await page.text();
         }
     });
+});
+
+test("authorize CSP for an unlisted callback allows only 'self'", async () => {
+    const warnings = captureWarnings();
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const { challenge } = pkce();
+            for (const redirectUri of [
+                "https://www.mcpbundles.com/oauth/callback/desearch-60432bc8",
+                "https://platform.openai.com/callback",
+                "https://evil.example/callback",
+            ]) {
+                const authorizeUrl = new URL(`${origin}/authorize`);
+                authorizeUrl.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: "unlisted-client",
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "csp-state",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                const page = await fetch(authorizeUrl);
+                assert.equal(page.status, 400, redirectUri);
+                assert.match(await page.text(), /This callback URL is not allowed/);
+                const directives = (page.headers.get("content-security-policy") ?? "")
+                    .split(";")
+                    .map((directive) => directive.trim());
+                assert.equal(
+                    directives.find((directive) => directive.startsWith("form-action ")),
+                    "form-action 'self'",
+                    redirectUri
+                );
+            }
+        });
+    } finally {
+        warnings.restore();
+    }
 });
 
 test("browser authorize form posts parsed fields with Origin null", async () => {
