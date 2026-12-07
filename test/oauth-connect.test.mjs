@@ -334,6 +334,64 @@ test("coming back before the console decided keeps the sign-in open", async () =
     });
 });
 
+test("Cursor's own-scheme callback signs in through the console as an app on this computer", async () => {
+    const CURSOR_CALLBACK = "cursor://anysphere.cursor-mcp/oauth/callback";
+    await withServer(ON, async (origin) => {
+        const registered = await fetch(`${origin}/register`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+                client_name: "Cursor",
+                redirect_uris: [CURSOR_CALLBACK],
+                token_endpoint_auth_method: "none",
+            }),
+        });
+        assert.equal(registered.status, 201);
+        const client = await registered.json();
+        const { verifier, challenge } = pkce();
+        const started = await postAuthorize(origin, {
+            ...authorizeFields(origin, client, challenge),
+            redirect_uri: CURSOR_CALLBACK,
+            decision: "desearch",
+        });
+        assert.equal(started.status, 303);
+        const requestId = new URLSearchParams(new URL(started.headers.get("location")).hash.slice(1)).get("request");
+        const cookie = started.headers.get("set-cookie").split(";")[0];
+
+        // The console words a loopback-like callback as "an app on this computer".
+        const described = await (await describe(origin, requestId)).json();
+        assert.equal(described.client_name, "Cursor");
+        assert.equal(described.loopback, true);
+
+        const { token: returnToken } = await decide(origin, requestId);
+        const back = await comeBack(origin, requestId, cookie, returnToken);
+        assert.equal(back.status, 302);
+        const location = back.headers.get("location");
+        assert.ok(location.startsWith(`${CURSOR_CALLBACK}?`), location);
+        const params = new URL(location).searchParams;
+        assert.equal(params.get("state"), "state-1");
+        assert.equal(params.get("iss"), origin);
+        assert.equal(location.includes(MINTED_KEY), false);
+
+        const token = await fetch(`${origin}/token`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+                grant_type: "authorization_code",
+                code: params.get("code"),
+                redirect_uri: CURSOR_CALLBACK,
+                client_id: client.client_id,
+                code_verifier: verifier,
+                resource: `${origin}/mcp`,
+            }),
+        });
+        assert.equal(token.status, 200);
+        const store = await getOAuthStore();
+        const access = await store.getAccess((await token.json()).access_token);
+        assert.equal(store.readApiKey(access.apiKeyCiphertext), MINTED_KEY);
+    });
+});
+
 test("a cancelled sign-in sends the client access_denied", async () => {
     await withServer(ON, async (origin) => {
         const { requestId, cookie } = await startSignIn(origin);

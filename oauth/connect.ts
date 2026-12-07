@@ -31,7 +31,7 @@ import {
 import { htmlResponse, redirectBack, type DesearchSignIn } from "./flow.js";
 import { grantedScope, publicOrigin } from "./metadata.js";
 import { messagePage, type AuthorizePageFields } from "./page.js";
-import { isLoopbackRedirect, redirectHostname } from "./redirects.js";
+import { isLocalAppRedirect, redirectHostname } from "./redirects.js";
 import { codeTtlSec, connectTtlSec, getOAuthStore } from "./store.js";
 
 const TITLE = "Connect Desearch";
@@ -208,7 +208,8 @@ export async function connectInfo(request: Request): Promise<Response> {
         status: record.status,
         client_name: record.clientName,
         redirect_host: redirectHostname(record.redirectUri),
-        loopback: isLoopbackRedirect(record.redirectUri),
+        // The console words this as "an app on this computer".
+        loopback: isLocalAppRedirect(record.redirectUri),
         expires_at: new Date(record.expiresAt).toISOString(),
     });
 }

@@ -16,7 +16,7 @@ import {
 import { authorizePage, messagePage, type AuthorizePageFields } from "./page.js";
 import { authorizeKeyRateLimitConfig, registerRateLimitConfig, takeIpRateLimit } from "./rate-limit.js";
 import { logRejectedRedirects } from "./redirect-log.js";
-import { isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
+import { appSchemeFormAction, isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
 import {
     accessTtlSec,
     codeTtlSec,
@@ -38,24 +38,36 @@ const HTML_HEADERS = {
 const EXTRA_FORM_ACTION_ORIGINS: Readonly<Record<string, readonly string[]>> = {
     "https://chatgpt.com": ["https://platform.openai.com"],
     "https://api.mcpbundles.com": ["https://www.mcpbundles.com"],
+    // VS Code's redirect pages answer with a 302 to the editor's own scheme.
+    // Chrome matches a custom scheme only with a scheme source: an exact
+    // "vscode://host" source is not enough.
+    "https://vscode.dev": ["vscode:", "vscode-insiders:"],
+    "https://insiders.vscode.dev": ["vscode:", "vscode-insiders:"],
 };
 
 /**
  * Chrome checks form-action on every redirect after a form POST, so allow the
  * validated callback origin plus known extra hops: ChatGPT's to the OpenAI platform
- * portal and MCPBundles' callback on to its Studio.
+ * portal, MCPBundles' callback on to its Studio, and VS Code's redirect page on
+ * to the editor.
  */
 function contentSecurityPolicy(redirectUri?: string, extraFormActions: readonly string[] = []): string {
     const targets = ["'self'", ...extraFormActions];
     if (redirectUri && isAllowedRedirectUri(redirectUri)) {
-        try {
-            const origin = new URL(redirectUri).origin;
-            if (/^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin)) {
-                targets.push(origin);
-                targets.push(...(EXTRA_FORM_ACTION_ORIGINS[origin] ?? []));
+        const appScheme = appSchemeFormAction(redirectUri);
+        if (appScheme) {
+            // A desktop app's own scheme: its origin is "null", so allow the scheme.
+            targets.push(appScheme);
+        } else {
+            try {
+                const origin = new URL(redirectUri).origin;
+                if (/^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin)) {
+                    targets.push(origin);
+                    targets.push(...(EXTRA_FORM_ACTION_ORIGINS[origin] ?? []));
+                }
+            } catch {
+                // The redirect was already rejected before a page is rendered.
             }
-        } catch {
-            // The redirect was already rejected before a page is rendered.
         }
     }
     return `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets.join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
