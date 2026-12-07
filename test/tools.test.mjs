@@ -302,7 +302,8 @@ test("phase 3 x tools call the matching desearch-js methods", async () => {
         ["xPostRetweeters", { id: "123", cursor: "page-2" }],
         ["xUserPosts", { username: "elonmusk", cursor: undefined }],
         ["xUserReplies", { user: "elonmusk", count: 8, query: "starship" }],
-        ["xPostReplies", { post_id: "123", count: undefined, query: undefined }],
+        // Unset arguments are left out of the query.
+        ["xPostReplies", { post_id: "123" }],
         ["xPostById", { id: "missing" }],
     ]);
 });

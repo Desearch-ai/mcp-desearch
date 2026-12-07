@@ -71,7 +71,7 @@ export type PeopleControlAction = (typeof PEOPLE_CONTROL_ACTIONS)[number];
  * is rejected before the billed call instead of returning HTTP 422.
  */
 export const PEOPLE_SEARCH_FILTERS = {
-    x: ["min_followers", "max_followers", "verified_only", "countries", "keywords", "exclude_keywords"],
+    x: ["min_followers", "max_followers", "verified_only", "active_within_days", "countries", "keywords", "exclude_keywords"],
     youtube: [
         "min_subscribers",
         "max_subscribers",
@@ -81,7 +81,15 @@ export const PEOPLE_SEARCH_FILTERS = {
         "exclude_keywords",
     ],
     linkedin: ["min_followers", "max_followers", "countries", "keywords", "exclude_keywords"],
-    tiktok: ["min_followers", "max_followers", "require_contact", "keywords", "exclude_keywords"],
+    tiktok: [
+        "min_followers",
+        "max_followers",
+        "require_contact",
+        "countries",
+        "min_engagement_rate",
+        "keywords",
+        "exclude_keywords",
+    ],
 } as const satisfies Record<PeoplePlatform, readonly string[]>;
 
 export const PEOPLE_SEARCH_FILTER_NAMES = [
@@ -90,11 +98,18 @@ export const PEOPLE_SEARCH_FILTER_NAMES = [
     "min_subscribers",
     "max_subscribers",
     "verified_only",
+    "active_within_days",
     "require_contact",
     "countries",
+    "min_engagement_rate",
     "keywords",
     "exclude_keywords",
 ] as const;
+
+/** X `filters.active_within_days`: the longest window (desearch-public-api X_ACTIVE_WITHIN_DAYS_MAX). */
+export const PEOPLE_ACTIVE_WITHIN_DAYS_MAX = 365;
+/** The largest search budget (`max_cost_usd`) a People Search may set (desearch-public-api PEOPLE_SEARCH_MAX_BUDGET_USD). */
+export const PEOPLE_SEARCH_MAX_BUDGET_USD = 100;
 
 export interface PeopleSearchArgs {
     platform: PeoplePlatform;
@@ -102,6 +117,7 @@ export interface PeopleSearchArgs {
     count?: number;
     min_score?: number;
     exclude?: string[];
+    max_cost_usd?: number;
     metadata?: Record<string, string>;
     idempotency_key?: string;
     min_followers?: number;
@@ -109,8 +125,10 @@ export interface PeopleSearchArgs {
     min_subscribers?: number;
     max_subscribers?: number;
     verified_only?: boolean;
+    active_within_days?: number;
     require_contact?: boolean;
     countries?: string[];
+    min_engagement_rate?: number;
     keywords?: string[];
     exclude_keywords?: string[];
 }
@@ -212,6 +230,7 @@ export function peopleSearchBody(args: PeopleSearchArgs): Record<string, unknown
     if (args.count !== undefined) body.count = args.count;
     if (args.min_score !== undefined) body.min_score = args.min_score;
     if (args.exclude !== undefined) body.exclude = args.exclude;
+    if (args.max_cost_usd !== undefined) body.max_cost_usd = args.max_cost_usd;
     if (Object.keys(filters).length > 0) body.filters = filters;
     if (args.metadata !== undefined && Object.keys(args.metadata).length > 0) body.metadata = args.metadata;
     return body;
@@ -295,6 +314,9 @@ export function compactPerson(person: unknown): Record<string, unknown> {
         name: p.name,
         url: p.url,
         audience: numberOf(metrics.followers) ?? numberOf(metrics.subscribers),
+        // What active_within_days (X) and min_engagement_rate (TikTok) filter on.
+        engagement_rate: numberOf(metrics.engagement_rate),
+        last_post_at: stringOf(attributes.last_post_at),
         location: stringOf(p.location),
         verified: typeof attributes.verified === "boolean" ? attributes.verified : undefined,
         headline: stringOf(attributes.headline),
