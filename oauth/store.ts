@@ -278,6 +278,20 @@ export class KvOAuthStore {
         return record;
     }
 
+    /** Read a live refresh token without claiming it (used by revocation). */
+    async getRefresh(token: string): Promise<RefreshRecord | null> {
+        const key = PREFIX + "refresh:" + sha256(token);
+        const record = readJson<RefreshRecord>(await this.kv.get(key));
+        if (!record) {
+            return null;
+        }
+        if (record.expiresAt <= Date.now()) {
+            await this.kv.del(key);
+            return null;
+        }
+        return record;
+    }
+
     async saveRefresh(token: string, record: RefreshRecord): Promise<void> {
         const key = PREFIX + "refresh:" + sha256(token);
         await this.kv.set(key, JSON.stringify(record), refreshTtlSec());

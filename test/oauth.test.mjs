@@ -288,6 +288,8 @@ test("protected resource and authorization server metadata", async () => {
         assert.equal(metadata.authorization_endpoint, `${origin}/authorize`);
         assert.equal(metadata.token_endpoint, `${origin}/token`);
         assert.equal(metadata.registration_endpoint, `${origin}/register`);
+        assert.equal(metadata.revocation_endpoint, `${origin}/revoke`);
+        assert.deepEqual(metadata.revocation_endpoint_auth_methods_supported, ["none"]);
         assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
         assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ["none"]);
         assert.equal(metadata.authorization_response_iss_parameter_supported, true);
@@ -731,6 +733,7 @@ test("rewritten /api oauth paths alias the public endpoints", async () => {
             assert.equal(configured.authorization_endpoint, "https://mcp.desearch.ai/authorize");
             assert.equal(configured.token_endpoint, "https://mcp.desearch.ai/token");
             assert.equal(configured.registration_endpoint, "https://mcp.desearch.ai/register");
+            assert.equal(configured.revocation_endpoint, "https://mcp.desearch.ai/revoke");
             const configuredResource = await (await fetch(`${origin}/api/oauth-protected-resource-mcp`)).json();
             assert.equal(configuredResource.resource, "https://mcp.desearch.ai/mcp");
             assert.equal(JSON.stringify(configuredResource).includes("/api/"), false);
@@ -2498,4 +2501,216 @@ test("redis rate limit counter uses the store increment", async () => {
     assert.ok(second.retryAfterSec >= 1 && second.retryAfterSec <= 3600);
     assert.deepEqual([...expires.values()], [3600]);
     assert.equal(counts.size, 1);
+});
+
+async function revoke(origin, fields, path = "/revoke") {
+    return fetch(`${origin}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields),
+    });
+}
+
+async function refreshGrant(origin, issued, refreshToken) {
+    return fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+            client_id: issued.client.client_id,
+        }),
+    });
+}
+
+async function callSearch(origin, accessToken) {
+    return fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...MCP_HEADERS, authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "search", arguments: { query: "x" } } }),
+    });
+}
+
+async function listTools(origin, accessToken) {
+    return fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...MCP_HEADERS, authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list" }),
+    });
+}
+
+async function assertEmpty200(response) {
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+}
+
+for (const [label, pick, hint] of [
+    ["refresh token", (body) => body.refresh_token, "refresh_token"],
+    ["access token", (body) => body.access_token, "access_token"],
+    ["refresh token without a hint", (body) => body.refresh_token, undefined],
+    ["access token with the wrong hint", (body) => body.access_token, "refresh_token"],
+]) {
+    test(`revoke by ${label} ends the whole sign-in and a new sign-in works`, async () => {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            // The Workspace add-on's own callback: its Sign out is what needs /revoke.
+            const redirectUri =
+                "https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback";
+            const issued = await authorizeAndToken(server.port, redirectUri);
+            assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+
+            const fields = { token: pick(issued.body), client_id: issued.client.client_id };
+            if (hint) fields.token_type_hint = hint;
+            await assertEmpty200(await revoke(origin, fields));
+
+            const denied = await callSearch(origin, issued.body.access_token);
+            assert.equal(denied.status, 401);
+            assert.match(denied.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+            const refresh = await refreshGrant(origin, issued, issued.body.refresh_token);
+            assert.equal(refresh.status, 400);
+            assert.equal((await refresh.json()).error, "invalid_grant");
+
+            // Revoking again is the same empty 200.
+            await assertEmpty200(await revoke(origin, fields));
+
+            const fresh = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+            assert.equal((await listTools(origin, fresh.body.access_token)).status, 200);
+            const rotated = await refreshGrant(origin, fresh, fresh.body.refresh_token);
+            assert.equal(rotated.status, 200);
+        });
+    });
+}
+
+test("revoke after a refresh rotation ends the rotated pair too", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const rotated = await (await refreshGrant(origin, issued, issued.body.refresh_token)).json();
+        await assertEmpty200(await revoke(origin, { token: rotated.access_token, client_id: issued.client.client_id }));
+        assert.equal((await callSearch(origin, rotated.access_token)).status, 401);
+        const refresh = await refreshGrant(origin, issued, rotated.refresh_token);
+        assert.equal((await refresh.json()).error, "invalid_grant");
+    });
+});
+
+test("revoke with another client's id changes nothing", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const other = await register(server.port, "https://claude.ai/api/mcp/auth_callback");
+        for (const token of [issued.body.access_token, issued.body.refresh_token]) {
+            await assertEmpty200(await revoke(origin, { token, client_id: other.client_id }));
+            await assertEmpty200(await revoke(origin, { token, client_id: "dsoc_made_up" }));
+        }
+        assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+        const refresh = await refreshGrant(origin, issued, issued.body.refresh_token);
+        assert.equal(refresh.status, 200);
+    });
+});
+
+test("revoke answers 200 for unknown tokens and 400 for a missing token or client", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const clientId = issued.client.client_id;
+        for (const token of ["dsoat_not-a-real-token", "dsort_not-a-real-token", "anything", API_KEY]) {
+            await assertEmpty200(await revoke(origin, { token, client_id: clientId }));
+        }
+        await assertEmpty200(await revoke(origin, { token: "dsoat_x", client_id: clientId, token_type_hint: "id_token" }));
+
+        const missing = await revoke(origin, { client_id: clientId });
+        assert.equal(missing.status, 400);
+        assert.equal((await missing.json()).error, "invalid_request");
+        const empty = await revoke(origin, { token: "", client_id: clientId });
+        assert.equal(empty.status, 400);
+        const noClient = await revoke(origin, { token: issued.body.refresh_token });
+        assert.equal(noClient.status, 400);
+        assert.equal((await noClient.json()).error, "invalid_request");
+
+        const json = await fetch(`${origin}/revoke`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token: issued.body.refresh_token, client_id: clientId }),
+        });
+        assert.equal(json.status, 400);
+        const get = await fetch(`${origin}/revoke`);
+        assert.equal(get.status, 405);
+        assert.equal(get.headers.get("allow"), "POST");
+        const preflight = await fetch(`${origin}/revoke`, { method: "OPTIONS" });
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+
+        // None of the above touched the live sign-in.
+        assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+    });
+});
+
+test("the rewritten /api/oauth-revoke path revokes too", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        await assertEmpty200(
+            await revoke(origin, { token: issued.body.refresh_token, client_id: issued.client.client_id }, "/api/oauth-revoke")
+        );
+        assert.equal((await callSearch(origin, issued.body.access_token)).status, 401);
+    });
+});
+
+test("revoke is rate limited per address and never logs the token", async () => {
+    const previous = process.env.OAUTH_REVOKE_RATE_LIMIT;
+    process.env.OAUTH_REVOKE_RATE_LIMIT = "3";
+    const lines = [];
+    const originalLog = console.log;
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    console.log = (...args) => lines.push(args.join(" "));
+    console.error = (...args) => lines.push(args.join(" "));
+    console.warn = (...args) => lines.push(args.join(" "));
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+            for (let i = 0; i < 3; i++) {
+                await assertEmpty200(await revoke(origin, { token: `dsoat_probe_${i}`, client_id: issued.client.client_id }));
+            }
+            const limited = await revoke(origin, { token: issued.body.refresh_token, client_id: issued.client.client_id });
+            assert.equal(limited.status, 429);
+            assert.ok(Number(limited.headers.get("retry-after")) > 0);
+            assert.equal((await limited.json()).error, "temporarily_unavailable");
+            // The limited request revoked nothing.
+            assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+            for (const line of lines) {
+                assert.equal(line.includes(issued.body.refresh_token), false);
+                assert.equal(line.includes(issued.body.access_token), false);
+                assert.equal(line.includes("dsoat_probe_"), false);
+            }
+        });
+    } finally {
+        console.log = originalLog;
+        console.error = originalError;
+        console.warn = originalWarn;
+        restoreEnv("OAUTH_REVOKE_RATE_LIMIT", previous);
+    }
+});
+
+test("/mcp refuses an access token saved into a sign-in that was already revoked", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const store = await getOAuthStore();
+        const familyId = "family-raced-revoke";
+        await store.revokeFamily(familyId);
+        // A token written after the family list was cleared, as a racing refresh could.
+        const token = "dsoat_" + randomBytes(32).toString("base64url");
+        await store.saveAccess(token, {
+            clientId: "dsoc_x",
+            resource: `${origin}/mcp`,
+            scope: "mcp offline_access",
+            apiKeyCiphertext: store.sealApiKey(API_KEY),
+            expiresAt: Date.now() + 60_000,
+            familyId,
+        });
+        assert.equal((await callSearch(origin, token)).status, 401);
+    });
 });

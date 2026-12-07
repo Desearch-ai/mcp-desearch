@@ -14,7 +14,12 @@ import {
     resourcesMatch,
 } from "./metadata.js";
 import { authorizePage, messagePage, type AuthorizePageFields } from "./page.js";
-import { authorizeKeyRateLimitConfig, registerRateLimitConfig, takeIpRateLimit } from "./rate-limit.js";
+import {
+    authorizeKeyRateLimitConfig,
+    registerRateLimitConfig,
+    revokeRateLimitConfig,
+    takeIpRateLimit,
+} from "./rate-limit.js";
 import { logRejectedRedirects } from "./redirect-log.js";
 import { appSchemeFormAction, isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
 import {
@@ -613,6 +618,64 @@ async function exchangeRefresh(request: Request, form: URLSearchParams): Promise
     return tokenResponse(rotated.accessToken, rotated.refreshToken, rotated.scope, rotated.expiresIn);
 }
 
+/**
+ * Token revocation (RFC 7009) for public clients. A refresh or access token
+ * revokes its whole sign-in, so the paired token stops working too. The token
+ * must belong to the client_id sent. Unknown, expired, already revoked and
+ * other clients' tokens all get the same empty 200 (RFC 7009 section 2.2), so
+ * the reply never tells whether a token was live. Token values are never logged.
+ */
+export async function revokeToken(request: Request): Promise<Response> {
+    const limit = revokeRateLimitConfig();
+    const attempt = await takeIpRateLimit(request, "revoke", limit.limit, limit.windowSec);
+    if (!attempt.allowed) {
+        return tooManyJson(attempt.retryAfterSec, "Too many revocation requests from this address. Try again later.");
+    }
+    const contentType = request.headers.get("content-type") ?? "";
+    if (contentType.toLowerCase().includes("application/json")) {
+        return oauthError(400, "invalid_request", "The revocation endpoint expects application/x-www-form-urlencoded.");
+    }
+    let form: URLSearchParams;
+    try {
+        form = await readFormBody(request);
+    } catch {
+        return oauthError(400, "invalid_request", "The revocation request could not be read.");
+    }
+    const token = form.get("token") ?? "";
+    const clientId = form.get("client_id") ?? "";
+    if (!token) {
+        return oauthError(400, "invalid_request", "token is required.");
+    }
+    if (!clientId) {
+        return oauthError(400, "invalid_request", "client_id is required.");
+    }
+    // The hint only orders the lookups; an unknown hint is ignored (RFC 7009 section 2.1).
+    const hint = form.get("token_type_hint");
+    const store = await getOAuthStore();
+    const lookups: Array<() => Promise<{ clientId: string; familyId: string } | null>> = [];
+    const byAccess = () => store.getAccess(token);
+    const byRefresh = () => store.getRefresh(token);
+    if (hint === "refresh_token" || (hint !== "access_token" && token.startsWith(REFRESH_TOKEN_PREFIX))) {
+        lookups.push(byRefresh, byAccess);
+    } else {
+        lookups.push(byAccess, byRefresh);
+    }
+    for (const lookup of lookups) {
+        const record = await lookup();
+        if (!record) {
+            continue;
+        }
+        if (record.clientId === clientId) {
+            await store.revokeFamily(record.familyId);
+        }
+        break;
+    }
+    return new Response(null, {
+        status: 200,
+        headers: { "Cache-Control": "no-store", Pragma: "no-cache" },
+    });
+}
+
 export async function lookupAccessApiKey(token: string, request: Request): Promise<string | null> {
     const store = await getOAuthStore();
     const record = await store.getAccess(token);
@@ -620,6 +683,11 @@ export async function lookupAccessApiKey(token: string, request: Request): Promi
         return null;
     }
     if (!resourcesMatch(record.resource, canonicalResource(request))) {
+        return null;
+    }
+    // revokeFamily deletes the family's tokens, but a token saved while the
+    // revoke ran may have missed the family list: the flag closes that gap.
+    if (await store.isFamilyRevoked(record.familyId)) {
         return null;
     }
     return store.readApiKey(record.apiKeyCiphertext);
