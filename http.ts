@@ -113,7 +113,7 @@ function healthResponse(): Response {
             version: SERVER_VERSION,
             transport: "streamable-http",
             endpoint: "/mcp",
-            auth: "initialize and tools/list are public. tools/call requires Authorization: Bearer <DESEARCH_API_KEY>, x-api-key, or an OAuth access token.",
+            auth: "initialize and tools/list are public (Cursor and VS Code get 401 on a keyless initialize, so they sign in first). tools/call requires Authorization: Bearer <DESEARCH_API_KEY>, x-api-key, or an OAuth access token.",
         }),
         {
             status: 200,
@@ -289,6 +289,29 @@ function isKeylessMethod(method: string): boolean {
     return KEYLESS_METHODS.has(method);
 }
 
+/**
+ * Editors that sign in only when `initialize` itself is refused, by the name they send in
+ * initialize's `clientInfo` (read from Cursor 3.31.15 and VS Code 1.149.0, compared without case).
+ * With a public `initialize`, Cursor connects keyless and then shows "Error · Unauthorized" with no
+ * Authenticate button, and VS Code lists the 52 keyless tools before it adds its sign-in, so the
+ * `agent-*` tools never show. A keyless `initialize` from these gets the 401 challenge; every
+ * other client keeps the keyless listing that marketplace scanners use.
+ */
+const SIGN_IN_FIRST_CLIENTS = new Set([
+    "visual studio code", // VS Code: product nameLong
+    "visual studio code - insiders",
+    "cursor-vscode", // Cursor's editor MCP client
+    "cursor", // Cursor's agents
+]);
+
+function isSignInFirstInitialize(message: object): boolean {
+    if ((message as { method?: unknown }).method !== "initialize") {
+        return false;
+    }
+    const name = (message as { params?: { clientInfo?: { name?: unknown } } }).params?.clientInfo?.name;
+    return typeof name === "string" && SIGN_IN_FIRST_CLIENTS.has(name.trim().toLowerCase());
+}
+
 function isKeylessDiscovery(raw: string): boolean {
     let parsed: unknown;
     try {
@@ -304,7 +327,7 @@ function isKeylessDiscovery(raw: string): boolean {
                 return false;
             }
             const method = (message as { method?: unknown }).method;
-            return typeof method === "string" && isKeylessMethod(method);
+            return typeof method === "string" && isKeylessMethod(method) && !isSignInFirstInitialize(message);
         })
     );
 }

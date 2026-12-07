@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cursor and VS Code sign in before they connect: a keyless `initialize` from them (`clientInfo.name` "cursor-vscode", "Cursor", "Visual Studio Code" or "Visual Studio Code - Insiders") now gets 401 with the `WWW-Authenticate` challenge. With a public `initialize`, Cursor showed "Error · Unauthorized" with no Authenticate button, and VS Code listed the 52 keyless tools before adding its sign-in, so the `agent-*` tools did not show. Every other keyless client, `tools/list`, and requests with a key or token are unchanged.
 - X paging, as the API has it: `x-search`, `x-posts-by-user`, `x-user-replies`, and `x-post-replies` take `cursor`, and when there is another page the result has one more text part, `{ "next_cursor", "next" }` (the API's `x-desearch-next-cursor` header). The first text part, the posts, is unchanged. These four routes are called directly, because desearch-js 1.5 returns no headers; the query parameters are the same. A cursor takes up to 8,192 characters (a search cursor grows page by page).
 - `x-search` takes `sort`: `Top` (default, as before) or `Latest`. Its `count` is now checked (1–100, whole number) before the call.
 - `count` on `x-search` and `x-posts-by-user` says what the API does with it: the API reads whole pages of up to 20 posts and returns every post on them, each one billed, so `count` 5 can return up to 20 posts. The tools return them all and do not cut the list, since cut posts would still be billed. `x-user-replies` and `x-post-replies` return at most `count`, as before.
