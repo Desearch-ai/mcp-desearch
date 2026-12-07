@@ -1548,7 +1548,126 @@ test("early callback 400s at /register and /authorize write one bounded event ea
     }
 });
 
-test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks", async () => {
+// The exact registration body of VS Code 1.149.0 (fetchDynamicRegistration in
+// src/vs/base/common/oauth.ts): two hosted callbacks and two loopback ones.
+const VSCODE_REDIRECT = "https://vscode.dev/redirect";
+const VSCODE_INSIDERS_REDIRECT = "https://insiders.vscode.dev/redirect";
+const VSCODE_REGISTRATION = {
+    client_name: "Visual Studio Code",
+    client_uri: "https://code.visualstudio.com",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    redirect_uris: [VSCODE_INSIDERS_REDIRECT, VSCODE_REDIRECT, "http://127.0.0.1/", "http://127.0.0.1:33418/"],
+    token_endpoint_auth_method: "none",
+    application_type: "native",
+};
+
+test("VS Code registers its four callbacks in one request; near misses stay rejected", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const registerBody = (body) =>
+                fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+
+            const registered = await registerBody(VSCODE_REGISTRATION);
+            assert.equal(registered.status, 201);
+            const client = await registered.json();
+            assert.deepEqual(client.redirect_uris, VSCODE_REGISTRATION.redirect_uris);
+            assert.equal(client.token_endpoint_auth_method, "none");
+
+            const { challenge } = pkce();
+            const authorizeUrl = (redirectUri, clientId = client.client_id) => {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: clientId,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "vscode",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                return url;
+            };
+            const formAction = (response) =>
+                (response.headers.get("content-security-policy") ?? "")
+                    .split(";")
+                    .map((directive) => directive.trim())
+                    .find((directive) => directive.startsWith("form-action "));
+
+            // VS Code's hosted fallback: the page lets the redirect page hand on to the editor.
+            for (const redirectUri of [VSCODE_REDIRECT, VSCODE_INSIDERS_REDIRECT]) {
+                const page = await fetch(authorizeUrl(redirectUri));
+                assert.equal(page.status, 200, redirectUri);
+                assert.equal(
+                    formAction(page),
+                    `form-action 'self' ${new URL(redirectUri).origin} vscode: vscode-insiders:`,
+                    redirectUri
+                );
+                await page.text();
+            }
+            // VS Code's usual desktop path: the loopback server on a port it picks.
+            const loopback = await fetch(authorizeUrl("http://127.0.0.1:53127/"));
+            assert.equal(loopback.status, 200);
+            assert.equal(formAction(loopback), "form-action 'self' http://127.0.0.1:53127");
+            assert.equal((await loopback.text()).includes("vscode:"), false);
+
+            // One refused callback still fails the whole registration.
+            const mixed = await registerBody({
+                ...VSCODE_REGISTRATION,
+                redirect_uris: [...VSCODE_REGISTRATION.redirect_uris, "https://www.vscode.dev/redirect"],
+            });
+            assert.equal(mixed.status, 400);
+            assert.equal((await mixed.json()).error, "invalid_redirect_uri");
+
+            const rejected = [
+                "https://vscode.dev/redirect/x",
+                "https://www.vscode.dev/redirect",
+                "http://vscode.dev/redirect",
+                "https://vscode.dev/redirect/",
+                "https://vscode.dev/redirect?x=1",
+                "https://vscode.dev/redirect#frag",
+                "https://vscode.dev/Redirect",
+                "https://vscode.dev:8443/redirect",
+                "https://vscode.dev.evil.example/redirect",
+                "https://evilvscode.dev/redirect",
+                "https://insiders.vscode.dev/redirect/x",
+                "https://insiders.vscode.dev.evil.example/redirect",
+                "https://exploration.vscode.dev/redirect",
+                "https://user@vscode.dev/redirect",
+                "vscode://dynamicauthprovider/mcp.desearch.ai/authorize",
+                "vscode-insiders://dynamicauthprovider/mcp.desearch.ai/authorize",
+            ];
+            for (const redirectUri of rejected) {
+                const response = await registerBody({ ...VSCODE_REGISTRATION, redirect_uris: [redirectUri] });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
+                const authorize = await fetch(authorizeUrl(redirectUri));
+                assert.equal(authorize.status, 400, redirectUri);
+                assert.equal(formAction(authorize), "form-action 'self'", redirectUri);
+                await authorize.text();
+            }
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("VS Code hosted callback completes code and token exchange", async () => {
+    await withServer(async (server) => {
+        const { body } = await authorizeAndToken(server.port, VSCODE_REDIRECT);
+        assert.equal(body.token_type, "Bearer");
+    });
+});
+
+test("authorize CSP allows extra hops only for ChatGPT, MCPBundles and VS Code callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
         const { challenge } = pkce();
@@ -1561,6 +1680,8 @@ test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks"
             [APPS_SCRIPT_CALLBACK, "https://script.google.com"],
             [MCPBUNDLES_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
             [MCPBUNDLES_LISTING_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
+            [VSCODE_REDIRECT, "https://vscode.dev vscode: vscode-insiders:"],
+            [VSCODE_INSIDERS_REDIRECT, "https://insiders.vscode.dev vscode: vscode-insiders:"],
         ];
         for (const [redirectUri, targets] of cases) {
             const client = await register(server.port, redirectUri);
@@ -1592,6 +1713,9 @@ test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks"
             }
             if (new URL(redirectUri).hostname !== "api.mcpbundles.com") {
                 assert.equal(csp.includes("mcpbundles.com"), false);
+            }
+            if (!new URL(redirectUri).hostname.endsWith("vscode.dev")) {
+                assert.equal(csp.includes("vscode"), false, redirectUri);
             }
             await page.text();
         }

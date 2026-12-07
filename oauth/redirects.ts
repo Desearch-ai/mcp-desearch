@@ -19,6 +19,13 @@ const EXACT_REDIRECTS = new Set([
     // only: a pattern over script.google.com would let any Apps Script project
     // register as a Desearch client.
     "https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback",
+    // VS Code (stable and Insiders; 1.149.0 checked) registers both hosted
+    // callbacks together with two loopback ones in one /register call
+    // (src/vs/base/common/oauth.ts, fetchDynamicRegistration). One refused URI
+    // fails the whole registration, so both are needed. At /authorize it uses
+    // the loopback, or https://vscode.dev/redirect, which forwards to the app.
+    "https://vscode.dev/redirect",
+    "https://insiders.vscode.dev/redirect",
 ]);
 
 const CHATGPT_CALLBACK_ID = /^\/connector\/oauth\/[A-Za-z0-9._~-]{1,200}$/;
