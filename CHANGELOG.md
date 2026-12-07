@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `agent-launch` takes `unsubscribe_link` (email campaigns only, off by default): `true` ends each email with a visible unsubscribe line, `false` or omitted ends it with the text as written. It is sent with the start (`POST /campaigns/{id}/run`) only when given, in the same write that starts the campaign, so the approval stays good; it is part of the launch's idempotency key. Turning it on for a campaign on another channel is refused before anything starts. The preview, the email draft (`agent-draft-campaign`) and the start say whether the line is on (`unsubscribe_link`). Recipients can unsubscribe from their mail app either way. Merge after the agents service accepts `unsubscribe_link` on `POST /campaigns/{id}/run` and returns it in the preview.
+
 ## 0.14.0
 
 Sign-in without an API key, off by default. Tool names are unchanged (52 tools).

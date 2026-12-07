@@ -1029,11 +1029,24 @@ function summarizeLaunch(value: unknown): Rec {
         new_people: newPeopleOf(launch.new_people),
         // People on the list another draft or campaign holds, when some can still get this one (round 7, backlinks).
         ...(heldBackOf(launch.held_back) ? { held_back: heldBackOf(launch.held_back) } : {}),
+        // Email only (the service leaves it out for other channels): whether each email ends with a visible unsubscribe line.
+        ...(typeof launch.unsubscribe_link === "boolean" ? { unsubscribe_link: launch.unsubscribe_link } : {}),
         approval_token: str(launch.approval_token, 500),
         approval_expires_at: str(launch.approval_expires_at, 40),
         approval_expires_in: timeLeft(launch.approval_expires_at),
         approval_expires_local: localTime(launch.approval_expires_at, str(pace.timezone, 60)),
     };
+}
+
+/**
+ * Whether each email ends with a visible unsubscribe line (summarizeLaunch's unsubscribe_link), in one line;
+ * null for other channels. It is the person's choice when launching. The unsubscribe headers are sent either way.
+ */
+function unsubscribeLine(launch: Rec): string | null {
+    if (typeof launch.unsubscribe_link !== "boolean") return null;
+    return launch.unsubscribe_link
+        ? "Unsubscribe line: on, so each email ends with a visible unsubscribe line. The person can turn it off when launching (unsubscribe_link false)."
+        : "Unsubscribe line: off, so each email ends with the text as written. The person can turn it on when launching (unsubscribe_link true).";
 }
 
 /** The sending account's own hours (launch pace.account_limits), as a window; null when absent. */
@@ -6734,6 +6747,8 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                 const newPeople = newPeopleLine(launch.new_people, aiOff !== null);
                 const costLine = campaignCostLine(launch);
                 const scheduleNote = scheduleChangedNote(args, rec(launch.pace));
+                // The playbooks launch with this draft's token, so the draft says it too, not only a preview.
+                const unsubscribe = unsubscribeLine(launch);
                 const notes = [
                     ...(senderNote ? [senderNote] : []),
                     ...(scheduleNote ? [scheduleNote] : []),
@@ -6746,6 +6761,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                     ...(skippedNote ? [skippedNote] : []),
                     ...launchTimeLines(launch),
                     ...(costLine ? [costLine] : []),
+                    ...(unsubscribe ? [unsubscribe] : []),
                 ];
                 const closing = ["Nothing sends until you approve it.", ...(page ? [`[Review the draft in Desearch](${page})`] : [])];
                 const replacedLine = replacing
@@ -6825,8 +6841,24 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                 .boolean()
                 .optional()
                 .describe("True only if the person saw the preview and clearly said to send it."),
+            unsubscribe_link: z
+                .boolean()
+                .optional()
+                .describe(
+                    "Email campaigns only. true: each email ends with a visible unsubscribe line. Omit or false: each email ends with the text as written (the default). Recipients can always unsubscribe from their mail app either way. Ask the person; do not turn it on by yourself."
+                ),
         },
-        async ({ campaign_id, approval_token, person_said_yes }: { campaign_id: string; approval_token?: string; person_said_yes?: boolean }) => {
+        async ({
+            campaign_id,
+            approval_token,
+            person_said_yes,
+            unsubscribe_link,
+        }: {
+            campaign_id: string;
+            approval_token?: string;
+            person_said_yes?: boolean;
+            unsubscribe_link?: boolean;
+        }) => {
             const path = `/campaigns/${encodeURIComponent(campaign_id)}`;
             try {
                 const workspaceId = await client.workspaceId();
@@ -6847,7 +6879,8 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                     const newPeople = newPeopleLine(launch.new_people, aiOff !== null);
                     const costLine = campaignCostLine(launch);
                     const heldNote = nobody ? null : heldBackNote(launch.held_back);
-                    return ok([lead, ...(newPeople ? [newPeople] : []), ...(aiOff ? [aiOff] : []), ...(missing ? [missing] : []), ...(missingFillIn ? [missingFillIn] : []), ...(nobody ? [nobody] : []), ...(heldNote ? [heldNote] : []), ...launchTimeLines(launch), ...(costLine ? [costLine] : [])].join("\n"), {
+                    const unsubscribe = unsubscribeLine(launch);
+                    return ok([lead, ...(newPeople ? [newPeople] : []), ...(aiOff ? [aiOff] : []), ...(missing ? [missing] : []), ...(missingFillIn ? [missingFillIn] : []), ...(nobody ? [nobody] : []), ...(heldNote ? [heldNote] : []), ...launchTimeLines(launch), ...(costLine ? [costLine] : []), ...(unsubscribe ? [unsubscribe] : [])].join("\n"), {
                         campaign_id,
                         status,
                         ...launch,
@@ -6858,6 +6891,21 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                         "Launch: not started. Show the person the preview and ask whether to send. Call again with person_said_yes true only after a clear yes."
                     );
                 }
+                // The unsubscribe line is email only: read the campaign's channel, and send the choice only for email.
+                // It is set in the same write that starts the campaign, so the approval stays good.
+                let unsubscribe: boolean | undefined;
+                if (unsubscribe_link !== undefined) {
+                    const channel = code(rec(await client.get(path, { workspace_id: workspaceId })).type);
+                    if (channel !== null && channel !== "email") {
+                        if (unsubscribe_link) {
+                            return refuse(
+                                `Launch: not started. The unsubscribe line is for email campaigns only, and this campaign is on ${CHANNEL_NAMES[channel] ?? "another channel"}. Tell the person, and call again without unsubscribe_link.`
+                            );
+                        }
+                    } else {
+                        unsubscribe = unsubscribe_link;
+                    }
+                }
                 const run = rec(
                     await client.post(
                         `${path}/run`,
@@ -6865,11 +6913,16 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                             workspace_id: workspaceId,
                             dry_run: false,
                             approval: { approved: true, token: approval_token, note: "Approved by the person in chat" },
+                            ...(unsubscribe !== undefined ? { unsubscribe_link: unsubscribe } : {}),
                         },
-                        stableKey("launch", { campaign_id, approval_token })
+                        // The choice is part of the key: a call again with another choice is a new request, not the earlier one's answer.
+                        stableKey("launch", { campaign_id, approval_token, ...(unsubscribe !== undefined ? { unsubscribe_link: unsubscribe } : {}) })
                     )
                 );
                 const launch = summarizeLaunch(run.launch);
+                // The service's launch summary is read before the start's write: say the choice that was sent
+                // (only where the service knows the line, so it never claims one the service did not add).
+                if (unsubscribe !== undefined && typeof launch.unsubscribe_link === "boolean") launch.unsubscribe_link = unsubscribe;
                 delete launch.approval_token;
                 delete launch.approval_expires_at;
                 delete launch.approval_expires_in;
@@ -6881,7 +6934,8 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                     ? ` It also writes to the new people your lead agent finds, ${num(following.per_day) !== null ? `up to ${num(following.per_day)} a day` : "with no daily limit"}, until it is paused.`
                     : "";
                 const when = typeof rec(launch.sending).line === "string" ? ` ${rec(launch.sending).line as string}` : "";
-                return ok(`Started. Messages go out at the pace below.${when}${followLine} Say the time as it is (do not convert it). Ask for replies later with agent-replies.`, {
+                const unsubscribeOn = launch.unsubscribe_link === true ? " Each email ends with a visible unsubscribe line." : "";
+                return ok(`Started. Messages go out at the pace below.${when}${followLine}${unsubscribeOn} Say the time as it is (do not convert it). Ask for replies later with agent-replies.`, {
                     campaign_id,
                     status: "running",
                     run_id: str(run.run_id, 100) ?? str(run.id, 100),
