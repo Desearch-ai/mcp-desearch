@@ -1003,6 +1003,128 @@ test("strict mode requires auth on initialize and leaves tools/list public", asy
     });
 });
 
+// The names the editors send in initialize's clientInfo: VS Code 1.149.0 (product nameLong),
+// Cursor 3.31.15 (its editor MCP client, and its agents).
+function initializeFrom(name, id = 1) {
+    return {
+        jsonrpc: "2.0",
+        id,
+        method: "initialize",
+        params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            ...(name === undefined ? {} : { clientInfo: { name, version: "1.0.0" } }),
+        },
+    };
+}
+
+test("Cursor and VS Code get the sign-in challenge on a keyless initialize", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const names = [
+            "Visual Studio Code",
+            "Visual Studio Code - Insiders",
+            "cursor-vscode",
+            "Cursor",
+            " CURSOR-VSCODE ",
+        ];
+        for (const name of names) {
+            const response = await fetch(`${origin}/mcp`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify(initializeFrom(name)),
+            });
+            assert.equal(response.status, 401, name);
+            const header = response.headers.get("www-authenticate") ?? "";
+            assert.match(
+                header,
+                new RegExp(`resource_metadata="${origin}/\\.well-known/oauth-protected-resource/mcp"`),
+                name
+            );
+            assert.equal(header.includes("error="), false, name);
+            assert.equal((await response.json()).error.code, -32001, name);
+        }
+
+        const batched = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify([initializeFrom("cursor-vscode"), { jsonrpc: "2.0", method: "notifications/initialized" }]),
+        });
+        assert.equal(batched.status, 401);
+        assert.match(batched.headers.get("www-authenticate") ?? "", /resource_metadata=/);
+    });
+});
+
+test("other keyless clients keep the public initialize and tools/list", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        for (const name of ["Claude", "claude-code", "codex-mcp-client", "openai-mcp", "Visual Studio Code Extension", "Cursor Agent"]) {
+            const response = await fetch(`${origin}/mcp`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify(initializeFrom(name)),
+            });
+            assert.equal(response.status, 200, name);
+            assert.equal(response.headers.get("www-authenticate"), null, name);
+            assert.equal((await response.json()).result.serverInfo.name, "Desearch", name);
+        }
+        // No clientInfo at all: the SDK answers its own validation error, as before; no sign-in challenge.
+        const nameless = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify(initializeFrom(undefined)),
+        });
+        assert.equal(nameless.status, 200);
+        assert.equal(nameless.headers.get("www-authenticate"), null);
+        const tools = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+        });
+        assert.equal(tools.status, 200);
+        assert.equal((await tools.json()).result.tools.length, 52);
+    });
+});
+
+test("Cursor and VS Code connect as before with an API key or an access token", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://vscode.dev/redirect");
+        const credentials = [
+            { authorization: `Bearer ${API_KEY}` },
+            { "x-api-key": API_KEY },
+            { authorization: `Bearer ${issued.body.access_token}` },
+        ];
+        for (const name of ["Visual Studio Code", "cursor-vscode"]) {
+            for (const credential of credentials) {
+                const label = `${name} ${Object.keys(credential)[0]}`;
+                const response = await fetch(`${origin}/mcp`, {
+                    method: "POST",
+                    headers: { ...MCP_HEADERS, ...credential },
+                    body: JSON.stringify(initializeFrom(name)),
+                });
+                assert.equal(response.status, 200, label);
+                assert.equal((await response.json()).result.serverInfo.name, "Desearch", label);
+            }
+        }
+
+        // The MCP SDK client, named as VS Code: refused without a credential, connected with one.
+        const keyless = new Client({ name: "Visual Studio Code", version: "1.149.0" });
+        await assert.rejects(keyless.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`))));
+        const signedIn = new Client({ name: "Visual Studio Code", version: "1.149.0" });
+        await signedIn.connect(
+            new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+                requestInit: { headers: { authorization: `Bearer ${issued.body.access_token}` } },
+            })
+        );
+        try {
+            assert.equal((await signedIn.listTools()).tools.length, 52);
+        } finally {
+            await signedIn.close();
+        }
+    });
+});
+
 test("authorize POST rejects a cross-site Origin or Referer", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
