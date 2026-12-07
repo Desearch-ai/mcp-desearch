@@ -653,7 +653,7 @@ test("company-search-status says how to continue a search a limit stopped, and w
         assert.equal(Object.hasOwn(free, "max_cost_usd"), false);
         assert.equal(
             free.next,
-            `Finished early: it stopped once its search cost more than the companies it found pay for (cost_limit) before it delivered 50 companies, so more companies may match. You have every company it delivered. To find more, offer the user a new company-search with the same query and filters, continue_from "${TASK_ID}", and count 38 (the companies still wanted): it leaves out every company this search delivered or held for review. The user may also set a budget (max_cost_usd): the search then goes on until it delivers count or spends the budget, and bills its search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount.`
+            `Finished early: it stopped once its search cost more than the companies it found pay for (cost_limit) before it delivered 50 companies, so more companies may match. You have every company it delivered. A new company-search with the same query and filters, continue_from "${TASK_ID}", and count 38 (the companies still wanted) would leave out every company this search delivered or held for review. It is a new paid search: start it only if the user asks for more companies. A budget (max_cost_usd) lets a search go on until it delivers count or spends the budget; it bills search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount.`
         );
 
         const budgeted = await call(client, "company-search-status", { task_id: TASK_ID, include_companies: false });
@@ -661,7 +661,7 @@ test("company-search-status says how to continue a search a limit stopped, and w
         assert.equal(budgeted.progress.effort_units, 111);
         assert.equal(
             budgeted.next,
-            `Finished early: it spent its search budget of $5 (max_cost_usd; cost_limit) before it delivered 50 companies, so more companies may match. You have every company it delivered. To find more, offer the user a new company-search with the same query and filters, continue_from "${TASK_ID}", and count 38 (the companies still wanted): it leaves out every company this search delivered or held for review. Set max_cost_usd on it only if the user agrees to a new budget.`
+            `Finished early: it spent its search budget of $5 (max_cost_usd; cost_limit) before it delivered 50 companies, so more companies may match. You have every company it delivered. A new company-search with the same query and filters, continue_from "${TASK_ID}", and count 38 (the companies still wanted) would leave out every company this search delivered or held for review. It is a new paid search: start it only if the user asks for more companies. Set max_cost_usd on it only if the user agrees to a new budget.`
         );
     });
 });
@@ -913,7 +913,7 @@ test("company-search-status says why a task ended and whether to read again for 
         ]);
         assert.equal(
             limited.next,
-            `Finished early: a limit stopped it (time_limit) before it delivered 25 companies, so more companies may match. You have every company it delivered. 1 company on this page stayed partial: the task ended before every stage ran for it. To find more, offer the user a new company-search with the same query and filters, continue_from "${TASK_ID}", and count 23 (the companies still wanted): it leaves out every company this search delivered or held for review.`
+            `Finished early: a limit stopped it (time_limit) before it delivered 25 companies, so more companies may match. You have every company it delivered. 1 company on this page stayed partial: the task ended before every stage ran for it. A new company-search with the same query and filters, continue_from "${TASK_ID}", and count 23 (the companies still wanted) would leave out every company this search delivered or held for review. It is a new paid search: start it only if the user asks for more companies.`
         );
     });
 });
@@ -1201,7 +1201,7 @@ test("companyNextStep covers every status", () => {
             count: 10,
             result_count: 8,
         }),
-        "Finished early: a limit stopped it (candidate_budget) before it delivered 10 companies, so more companies may match. You have every company it delivered. To find more, offer the user a new company-search with the same query and filters, continue_from set to its task_id, and count 5 (the least it takes; 2 still wanted): it leaves out every company this search delivered or held for review. The user may also set a budget (max_cost_usd): the search then goes on until it delivers count or spends the budget, and bills its search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount."
+        "Finished early: a limit stopped it (candidate_budget) before it delivered 10 companies, so more companies may match. You have every company it delivered. A new company-search with the same query and filters, continue_from set to its task_id, and count 5 (the least it takes; 2 still wanted) would leave out every company this search delivered or held for review. It is a new paid search: start it only if the user asks for more companies. A budget (max_cost_usd) lets a search go on until it delivers count or spends the budget; it bills search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount."
     );
     assert.equal(
         companyNextStep("completed", undefined, false, {
@@ -1216,4 +1216,56 @@ test("companyNextStep covers every status", () => {
     assert.equal(companyNextStep("cancelling"), "Cancelling. Call company-search-status again to read the final status.");
     assert.equal(companyNextStep("failed"), "The task failed. See errors. A task that delivers no companies is not charged.");
     assert.equal(companyNextStep(undefined, "9"), 'Call company-search-status again with cursor "9" to check for changes.');
+});
+
+test("company-search-status with include_companies false leaves out the companies held for review", async () => {
+    // progress.review: companies nothing rules out but a required check is not shown
+    // (desearch-public-api model/companies.py CompanyTask.progress); not delivered, not billed.
+    const review = Array.from({ length: 15 }, (_, i) => ({
+        domain: `held${i}.com`,
+        url: `https://held${i}.com/`,
+        name: `Held ${i}`,
+        score: 72,
+        summary: "Fintech in Berlin; Series A not shown.",
+        unverified: ["Series A"],
+        unverified_checks: [],
+        location: { country: "DE" },
+    }));
+    const task = {
+        ...TASK,
+        status: "completed",
+        stage: null,
+        completion_reason: "count_reached",
+        progress: { ...TASK.progress, filtered: { ...TASK.progress.filtered, needs_review: 21 }, review },
+    };
+    await withServer(async (client, mock) => {
+        mock.reply("GET", TASK_PATH, 200, task);
+        mock.reply("GET", TASK_PATH, 200, task);
+        mock.reply("GET", `${TASK_PATH}/results`, 200, { results: [ACME], next_cursor: "1", has_more: false });
+
+        const statusOnly = await call(client, "company-search-status", { task_id: TASK_ID, include_companies: false });
+        assert.equal(Object.hasOwn(statusOnly, "companies"), false);
+        assert.equal(Object.hasOwn(statusOnly.progress, "review"), false);
+        assert.equal(statusOnly.progress.filtered.needs_review, 21, "the count stays");
+        assert.equal(statusOnly.progress.candidates_found, 140);
+        assert.doesNotMatch(JSON.stringify(statusOnly), /held\d+\.com/);
+
+        const full = await call(client, "company-search-status", { task_id: TASK_ID });
+        assert.equal(full.companies.length, 1);
+        assert.equal(full.progress.review.length, 15, "with companies, the review list stays");
+    });
+});
+
+test("company-search-status: the find-more hint states the option and never tells the assistant to offer a paid search", () => {
+    const next = companyNextStep("completed", undefined, false, {
+        task_id: TASK_ID,
+        search_type: "company_search",
+        completion_reason: "cost_limit",
+        coverage_limited: true,
+        count: 50,
+        result_count: 12,
+    });
+    assert.doesNotMatch(next, /offer the user/);
+    assert.match(next, /It is a new paid search: start it only if the user asks for more companies\./);
+    assert.match(next, new RegExp(`continue_from "${TASK_ID}", and count 38`));
 });
