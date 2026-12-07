@@ -16,7 +16,7 @@ import { recordCost, withCostMeter } from "./cost-meta.js";
 import { priceUsd } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
 import { createShortLink } from "./oauth/short-link.js";
-import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi } from "./desearch-api.js";
+import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
 import {
     PEOPLE_EXPORT_DEFAULT_ROWS,
     PEOPLE_EXPORT_FORMATS,
@@ -29,7 +29,9 @@ import {
     PEOPLE_METADATA_VALUE_MAX,
     PEOPLE_PLATFORMS,
     PEOPLE_PROFILE_SORTS,
+    PEOPLE_ACTIVE_WITHIN_DAYS_MAX,
     PEOPLE_SEARCH_FILTERS,
+    PEOPLE_SEARCH_MAX_BUDGET_USD,
     PEOPLE_TASK_STATUSES,
     controlPeopleTask,
     exportPeople,
@@ -89,7 +91,7 @@ import {
     updateMonitor,
     type MonitorClient,
 } from "./monitors.js";
-import { FACEBOOK_SEARCH_SORTS, runSocialAction, socialActionNames, type SocialPlatform } from "./social.js";
+import { FACEBOOK_SEARCH_SORTS, NEXT_CURSOR_HEADER, runSocialAction, socialActionNames, type SocialPlatform } from "./social.js";
 import { AI_SEARCH_TOOLS, WEB_LINK_TOOLS, toolIdSchema } from "./tool-sources.js";
 import { agentsConfig, createAgentsClient, type AgentsClient } from "./agents-client.js";
 import { AGENT_INSTRUCTIONS, AGENT_LEAD, AGENT_PROMPTS, registerAgentTools } from "./agents-tools.js";
@@ -123,6 +125,7 @@ interface XSearchPayload {
     min_retweets?: number;
     min_replies?: number;
     min_likes?: number;
+    cursor?: string;
 }
 
 interface PageContentPayload {
@@ -141,11 +144,11 @@ interface DesearchClient {
     aiXLinksSearch(payload: { prompt: string; count?: number }): Promise<unknown>;
     xPostsByUrls(payload: { urls: string[] }): Promise<unknown>;
     xPostById(payload: { id: string }): Promise<unknown>;
-    xPostsByUser(payload: { user: string; query?: string; count?: number }): Promise<unknown>;
+    xPostsByUser(payload: { user: string; query?: string; count?: number; cursor?: string }): Promise<unknown>;
     xPostRetweeters(payload: { id: string; cursor?: string }): Promise<unknown>;
     xUserPosts(payload: { username: string; cursor?: string }): Promise<unknown>;
-    xUserReplies(payload: { user: string; count?: number; query?: string }): Promise<unknown>;
-    xPostReplies(payload: { post_id: string; count?: number; query?: string }): Promise<unknown>;
+    xUserReplies(payload: { user: string; count?: number; query?: string; cursor?: string }): Promise<unknown>;
+    xPostReplies(payload: { post_id: string; count?: number; query?: string; cursor?: string }): Promise<unknown>;
     xTrends(payload: { woeid: number; count?: number }): Promise<unknown>;
     extract(payload: PageContentPayload): Promise<unknown>;
     webCrawl(payload: PageContentPayload): Promise<unknown>;
@@ -204,6 +207,43 @@ function meteredClient(client: DesearchClient): DesearchClient {
         }
     }
     return metered as unknown as DesearchClient;
+}
+
+/** The X routes that page with a cursor, by the desearch-js method that calls them. */
+const X_PAGE_PATHS = {
+    xSearch: "/twitter",
+    xPostsByUser: "/twitter/post/user",
+    xUserReplies: "/twitter/replies",
+    xPostReplies: "/twitter/replies/post",
+} as const;
+
+type XPageMethod = keyof typeof X_PAGE_PATHS;
+
+/** One page of an X route: the API body (a list of posts) and, when there is another page, its cursor. */
+interface XPage {
+    body: unknown;
+    nextCursor?: string;
+}
+
+type XPager = (method: XPageMethod, payload: Record<string, QueryValue>) => Promise<XPage>;
+
+/**
+ * These four routes send the next page's cursor only as the `x-desearch-next-cursor` response
+ * header, and desearch-js 1.5 returns no headers, so the server calls them directly
+ * (desearch-api.ts) with the query parameters desearch-js would send. The direct caller records
+ * the call's cost the same way. An injected test client (`client`) answers through its own
+ * method, with no next page.
+ */
+function xPagerFor(api: DesearchApi, injected?: DesearchClient): XPager {
+    if (injected) {
+        return async (method, payload) => ({
+            body: await (injected[method] as (payload: Record<string, QueryValue>) => Promise<unknown>)(payload),
+        });
+    }
+    return async (method, payload) => {
+        const response = await api("GET", X_PAGE_PATHS[method], { query: payload });
+        return { body: response.data, nextCursor: response.headers.get(NEXT_CURSOR_HEADER) || undefined };
+    };
 }
 
 // desearch-js 1.5 publishes a default class. Node16 resolution types that package
@@ -927,6 +967,34 @@ function xOk(value: unknown, compact: boolean | undefined): ToolResult {
     };
 }
 
+/**
+ * A page of an X route: the posts as xOk shapes them, unchanged, then, when there is another
+ * page, one more block with next_cursor and how to ask for that page.
+ */
+function xPageOk(page: XPage, compact: boolean | undefined, tool: string): ToolResult {
+    const result = xOk(page.body, compact);
+    if (!page.nextCursor) return result;
+    const next = {
+        next_cursor: page.nextCursor,
+        next: `More posts: call ${tool} again with the same arguments and cursor set to next_cursor, unchanged. A cursor works for 24 hours.`,
+    };
+    const [posts, ...rest] = result.content;
+    return { ...result, content: [posts, { type: "text", text: JSON.stringify(next, null, 2) }, ...rest] };
+}
+
+/**
+ * The cursor argument of the X tools that page. A search cursor carries the posts already
+ * returned, so it grows page by page; the API signs ones up to 8,192 bytes (SOCIAL_MAX_HEADER_BYTES).
+ */
+const xPageCursor = z
+    .string()
+    .min(1)
+    .max(8192)
+    .optional()
+    .describe(
+        "next_cursor from the previous page of this tool, sent back unchanged with the same other arguments. Omit it for the first page. A cursor works for 24 hours; any other value is refused (HTTP 422, not charged)."
+    );
+
 /** The compact option of every X read tool. */
 const xCompact = z
     .boolean()
@@ -1220,6 +1288,7 @@ export function createDesearchMcpServer(
               : null;
     const desearch = meteredClient(client ?? sdkClientFor(apiKey));
     const api: DesearchApi = createDesearchApi(apiKey);
+    const xPage = xPagerFor(api, client ? desearch : undefined);
     const people = peopleClient ?? peopleClientFor(api);
     const companies = companyClient ?? companyClientFor(api);
     const monitors = monitorClient ?? monitorClientFor(api);
@@ -1323,7 +1392,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-search",
         "X Search",
-        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement. Sort stays Top. Cost: $0.15 per 1,000 posts returned, from the Desearch balance: up to $0.003 for count 20, $0.015 for 100.",
+        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement; sort picks Top (default) or Latest. The API reads X in pages of up to 20 posts and returns every post on the pages it read; when there are more, the result also gives next_cursor: call again with cursor for the next page. Cost: $0.15 per 1,000 posts returned (at least 10 a search, an empty one included), from the Desearch balance: up to $0.003 a page of 20, $0.015 for count 100.",
         {
             query: z
                 .string()
@@ -1332,9 +1401,20 @@ export function createDesearchMcpServer(
                 ),
             count: z
                 .number()
+                .int()
+                .min(1)
+                .max(100)
                 .optional()
                 .default(20)
-                .describe("Number of search results to return (default: 20), max is 100"),
+                .describe(
+                    "Posts wanted (1-100, default 20). The search reads whole pages of up to 20 posts and returns every post on them, each one billed: count 5 can return up to 20 posts, count 50 up to 60. Posts without the query's words are left out, so a page can hold fewer than 20. To read further, send cursor."
+                ),
+            sort: z
+                .enum(["Top", "Latest"])
+                .optional()
+                .default("Top")
+                .describe("Top (default): the posts X ranks highest. Latest: the newest posts first."),
+            cursor: xPageCursor,
             user: z.string().optional().describe("User to search for, example: 'elonmusk'"),
             start_date: z
                 .string()
@@ -1359,6 +1439,8 @@ export function createDesearchMcpServer(
             compact,
             query,
             count,
+            sort,
+            cursor,
             user,
             start_date,
             end_date,
@@ -1373,12 +1455,13 @@ export function createDesearchMcpServer(
             min_likes,
         }) => {
             try {
-                return xOk(
-                    await desearch.xSearch({
+                return xPageOk(
+                    await xPage("xSearch", {
                         query,
-                        sort: "Top",
+                        sort,
                         count,
                         ...definedFields({
+                            cursor,
                             user,
                             start_date,
                             end_date,
@@ -1393,7 +1476,8 @@ export function createDesearchMcpServer(
                             min_likes,
                         }),
                     }),
-                    compact
+                    compact,
+                    "x-search"
                 );
             } catch (error) {
                 return fail("X Search error", error);
@@ -1532,16 +1616,25 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-user",
         "Search X Posts by User",
-        "Search X (Twitter) posts by a specific user, with an optional keyword query." + X_PRICE,
+        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             user: z.string().describe("User to search for, example: 'elonmusk'"),
             query: z.string().optional().describe("Advanced search query to filter this user's posts."),
-            count: optionalPostCount,
+            count: z
+                .number()
+                .int()
+                .min(1)
+                .max(100)
+                .optional()
+                .describe(
+                    "Posts wanted (1-100). The search reads whole pages of up to 20 posts and returns every post on them, each one billed: count 5 can return up to 20 posts. Without it, one page. To read further, send cursor."
+                ),
+            cursor: xPageCursor,
             compact: xCompact,
         },
-        async ({ user, query, count, compact }) => {
+        async ({ user, query, count, cursor, compact }) => {
             try {
-                return xOk(await desearch.xPostsByUser({ user, query, count }), compact);
+                return xPageOk(await xPage("xPostsByUser", definedFields({ user, query, count, cursor })), compact, "x-posts-by-user");
             } catch (error) {
                 return fail("X Posts By User error", error);
             }
@@ -1593,16 +1686,17 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-replies",
         "Get X User Replies",
-        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query." + X_PRICE,
+        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             user: z.string().describe("Username of the user to search for, example: 'elonmusk'"),
             count: optionalPostCount,
             query: z.string().optional().describe("Advanced search query to filter this user's posts and replies."),
+            cursor: xPageCursor,
             compact: xCompact,
         },
-        async ({ user, count, query, compact }) => {
+        async ({ user, count, query, cursor, compact }) => {
             try {
-                return xOk(await desearch.xUserReplies({ user, count, query }), compact);
+                return xPageOk(await xPage("xUserReplies", definedFields({ user, count, query, cursor })), compact, "x-user-replies");
             } catch (error) {
                 return fail("X User Replies error", error);
             }
@@ -1614,16 +1708,17 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-replies",
         "Get X Post Replies",
-        "Fetch replies to an X (Twitter) post, with an optional keyword query." + X_PRICE,
+        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             post_id: z.string().describe("The ID of the post to fetch replies for."),
             count: optionalPostCount,
             query: z.string().optional().describe("Advanced search query to filter replies."),
+            cursor: xPageCursor,
             compact: xCompact,
         },
-        async ({ post_id, count, query, compact }) => {
+        async ({ post_id, count, query, cursor, compact }) => {
             try {
-                return xOk(await desearch.xPostReplies({ post_id, count, query }), compact);
+                return xPageOk(await xPage("xPostReplies", definedFields({ post_id, count, query, cursor })), compact, "x-post-replies");
             } catch (error) {
                 return fail("X Post Replies error", error);
             }
@@ -2068,7 +2163,8 @@ export function createDesearchMcpServer(
         "People Search",
         "Start a paid job billed to the user's Desearch balance: find people on X, YouTube, LinkedIn, or TikTok who match a plain-language description. Returns a task_id at once, with the task's status and reserved_cost_usd. " +
             "One kind of person per search: never two named people at two companies in one description (a named leader at a known company: company-enrich with its website). " +
-            "Cost: the call reserves count times the platform's per-person price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the search ends you pay only for the people it delivered (final_cost_usd; a per-search minimum applies when it finds anyone; a search that finds no one is free) and the rest of the reservation is returned. " +
+            "Cost: without max_cost_usd, the call reserves count times the platform's per-person price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the search ends you pay only for the people it delivered (final_cost_usd; a per-search minimum applies when it finds anyone; a search that finds no one is free) and the rest of the reservation is returned. Such a search stops once it costs more than the people it found pay for (completion_reason cost_limit). " +
+            "Search budget: with max_cost_usd the whole budget is reserved, and the search goes on until it delivers count or spends the budget. Its search effort is billed where the people delivered do not cover it, up to the budget, even when it finds few people or none; the unused part is returned. Set max_cost_usd only when the user agreed to spend that amount, never on your own. " +
             "Data: each person comes back with a fit score, why they matched, their audience, and only the contacts and links they list publicly. Desearch reads public data only. X: public posts and public profile fields (bio, followers, website, location). YouTube: public channel pages (About section, subscribers, country, links) and the creator's own website for publicly listed contact details. LinkedIn: public posts and public profiles (headline, company, location, followers, about). TikTok: public videos and public profiles (bio, followers, likes, latest videos, a public email listed in the bio). People found stay readable for 30 days after the search ends. " +
             "The search runs in the background, usually for 1 to 5 minutes: poll people-search-status with the task_id to read progress and the people found so far, and use people-search-pause, people-search-resume, or people-search-cancel to pause, resume, or cancel it. Do not start the same search twice; send idempotency_key so a retry returns the first task instead of charging again. Filters depend on the platform. " +
             platformFilterList() +
@@ -2105,6 +2201,14 @@ export function createDesearchMcpServer(
                 .max(1000)
                 .optional()
                 .describe("Handles to leave out, for example people you already contacted."),
+            max_cost_usd: z
+                .number()
+                .positive()
+                .max(PEOPLE_SEARCH_MAX_BUDGET_USD)
+                .optional()
+                .describe(
+                    `Search budget in USD (more than 0, up to ${PEOPLE_SEARCH_MAX_BUDGET_USD}): the most this search may charge. Set it only when the user agreed to spend this amount. It must be at least what count reserves (count times the per-person price; a smaller budget is refused with HTTP 422, which gives the minimum). The whole budget is reserved (reserved_cost_usd) and the search goes on until it delivers count or spends the budget. Its search effort is billed where the people delivered do not cover it, up to the budget, even when it finds few people or none; the unused part is returned when the search ends. Without it, the search stops once it costs more than the people it found pay for (cost_limit), and only the people delivered are billed.`
+                ),
             idempotency_key: z
                 .string()
                 .min(1)
@@ -2146,6 +2250,15 @@ export function createDesearchMcpServer(
                 .boolean()
                 .optional()
                 .describe("Only verified or X Premium accounts. x only."),
+            active_within_days: z
+                .number()
+                .int()
+                .min(1)
+                .max(PEOPLE_ACTIVE_WITHIN_DAYS_MAX)
+                .optional()
+                .describe(
+                    `Only people who posted on X within this many days (1-${PEOPLE_ACTIVE_WITHIN_DAYS_MAX}), example: 30 for the last month. Each X person shows the newest post date the search saw as last_post_at. x only.`
+                ),
             require_contact: z
                 .boolean()
                 .optional()
@@ -2154,7 +2267,17 @@ export function createDesearchMcpServer(
                 ),
             countries: peopleKeywordList()
                 .optional()
-                .describe("Countries to prefer, example: ['US', 'GB']. x, youtube, linkedin."),
+                .describe(
+                    "Countries the people are in, example: ['US', 'GB']; a profile that shows another place, or none, is left out. x, youtube, linkedin, tiktok."
+                ),
+            min_engagement_rate: z
+                .number()
+                .min(0)
+                .max(1)
+                .optional()
+                .describe(
+                    "Minimum engagement rate, as a fraction (0.02 = 2%): average likes, comments, and shares per recent post divided by followers (each person shows it as engagement_rate). A creator whose rate is unknown does not pass. tiktok only."
+                ),
             keywords: peopleKeywordList()
                 .optional()
                 .describe("Words that should appear in their posts, videos, or bio. All platforms."),
@@ -2453,7 +2576,7 @@ export function createDesearchMcpServer(
         "Start a paid job billed to the user's Desearch balance: find companies on the web that match a plain-language description, and collect each one's public contact data. Returns a task_id at once, with the task's status and reserved_cost_usd. " +
             "Cost: without max_cost_usd, the call reserves count companies at the Company Search per-company price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the task ends you pay only for the companies it delivered (final_cost_usd; a minimum of 1 when it delivers any; a task that delivers none is free) and the rest of the reservation is returned. A company left out by min_score or require is not billed. Such a search stops once it costs more than the companies it found pay for (completion_reason cost_limit, coverage_limited: true). " +
             "Search budget: with max_cost_usd the whole budget is reserved, and the search goes on until it delivers count or spends the budget. Its search effort is billed where the companies delivered do not cover it, up to the budget, even when it finds few companies or none; the unused part is returned. Set max_cost_usd only when the user agreed to spend that amount, never on your own. " +
-            "Find more: when a search ended before count because a limit stopped it (coverage_limited, for example cost_limit), offer the user a new company-search with the same query and filters, continue_from set to its task_id, and count set to the companies still wanted, optionally with a budget the user agrees to. It leaves out every company the earlier search delivered or held for review, so it finds only new ones. " +
+            "Find more: when a search ended before count because a limit stopped it (coverage_limited, for example cost_limit), a new company-search with the same query and filters, continue_from set to its task_id, and count set to the companies still wanted finds only new ones: it leaves out every company the earlier search delivered or held for review. It is a new paid search, so start it only when the user asks for more, and with a budget only one the user agrees to. " +
             "To check only companies you name, give their websites in query, for example 'Restrict this search to Acme (acme.com.au) and Beta (beta.co.uk). Return only those.' Only those domains are then checked against the rest of the description, with no web search (the task shows them as only_domains and ends with completion_reason all_domains_processed). Companies named without their websites do not restrict the search (warning scope_not_applied). " +
             "Each company has a fit score (0-100) and why it matched, plus fully_verified and unverified_criteria (what its own pages do and do not confirm). " +
             COMPANY_DATA +
@@ -2588,7 +2711,9 @@ export function createDesearchMcpServer(
             include_companies: z
                 .boolean()
                 .default(true)
-                .describe("Set false to read only the status, progress, and cost."),
+                .describe(
+                    "Set false to read only the status, progress counters, and cost: no companies, not even the ones held for review (progress.review)."
+                ),
         }),
         async (args) => {
             try {

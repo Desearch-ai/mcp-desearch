@@ -250,7 +250,7 @@ test("stdio initializes and lists tools", async () => {
         const xSearch = listed.tools.find((tool) => tool.name === "x-search");
         assert.deepEqual(xSearch.inputSchema.required, ["query"]);
         assert.equal(xSearch.inputSchema.properties.count.default, 20);
-        assert.equal(xSearch.inputSchema.properties.sort, undefined);
+        assert.deepEqual(xSearch.inputSchema.properties.sort.enum, ["Top", "Latest"]);
         for (const name of [
             "user",
             "start_date",
