@@ -587,6 +587,109 @@ test("agent-launch explains a stale approval and an empty balance", async () => 
     });
 });
 
+test("agent-launch's preview and the email draft say whether each email ends with a visible unsubscribe line; other channels say nothing", async () => {
+    const OFF = "Unsubscribe line: off, so each email ends with the text as written. The person can turn it on when launching (unsubscribe_link true).";
+    const ON = "Unsubscribe line: on, so each email ends with a visible unsubscribe line. The person can turn it off when launching (unsubscribe_link false).";
+    const { client: agents } = fakeAgents({
+        "POST /campaigns/mail-off/preview": { launch: { ...LAUNCH, unsubscribe_link: false } },
+        "POST /campaigns/mail-on/preview": { launch: { ...LAUNCH, unsubscribe_link: true } },
+        // Other channels: the service leaves the field out.
+        "POST /campaigns/camp-1/preview": { launch: LAUNCH },
+    });
+    await withServer(agents, async (client) => {
+        const input = (await client.listTools()).tools.find((tool) => tool.name === "agent-launch").inputSchema.properties.unsubscribe_link;
+        assert.equal(input.type, "boolean");
+        assert.match(input.description, /^Email campaigns only\. true: each email ends with a visible unsubscribe line\./);
+        assert.match(input.description, /Ask the person; do not turn it on by yourself\.$/);
+
+        const off = await call(client, "agent-launch", { campaign_id: "mail-off" });
+        assert.equal(data(off).unsubscribe_link, false);
+        assert.ok(text(off).split("\n").includes(OFF));
+        const on = await call(client, "agent-launch", { campaign_id: "mail-on" });
+        assert.equal(data(on).unsubscribe_link, true);
+        assert.ok(text(on).split("\n").includes(ON));
+        const linkedin = await call(client, "agent-launch", { campaign_id: "camp-1" });
+        assert.equal("unsubscribe_link" in data(linkedin), false);
+        assert.doesNotMatch(text(linkedin), /unsubscribe/i);
+    });
+
+    // The playbooks launch with the draft's own token, so the email draft says it too.
+    const email = fakeAgents({
+        "GET /connected-accounts": { accounts: [{ id: "mail-1", channel: "email", can_send: true }] },
+        "POST /campaigns/email": { id: "camp-2" },
+        "POST /campaigns/camp-2/preview": { launch: { ...LAUNCH, unsubscribe_link: false } },
+    });
+    await withServer(email.client, async (client) => {
+        const draft = await call(client, "agent-draft-campaign", { person_saw_messages: true, no_follow_ups: true,
+            channel: "email", name: "n", list_id: "list-7", message: "Hello", subject: "A quick idea", timezone: "UTC", account_id: "mail-1",
+        });
+        assert.equal(data(draft).unsubscribe_link, false);
+        assert.ok(text(draft).split("\n").includes(OFF));
+        // Drafting never sets it: the choice is made when launching.
+        assert.equal("unsubscribe_link" in email.calls.find((entry) => entry.path === "/campaigns/email").body, false);
+    });
+});
+
+test("agent-launch sends unsubscribe_link to the start only when it was given, and only for an email campaign", async () => {
+    const { client: agents, calls } = fakeAgents({
+        "GET /campaigns/mail-1": { id: "mail-1", type: "email", status: "draft" },
+        "GET /campaigns/camp-3": { id: "camp-3", type: "linkedin", status: "draft" },
+        // The service's launch summary is read before the start writes the choice.
+        "POST /campaigns/mail-1/run": { run_id: "run-1", status: "running", launch: { ...LAUNCH, unsubscribe_link: false } },
+        "POST /campaigns/camp-3/run": { run_id: "run-3", status: "running", launch: LAUNCH },
+        // A service that does not know the line yet leaves it out of its summary.
+        "GET /campaigns/mail-old": { id: "mail-old", type: "email", status: "draft" },
+        "POST /campaigns/mail-old/run": { run_id: "run-4", status: "running", launch: LAUNCH },
+    });
+    const yes = { approval_token: "tok-abc", person_said_yes: true };
+    const runs = () => calls.filter((entry) => entry.method === "POST" && entry.path.endsWith("/run"));
+    await withServer(agents, async (client) => {
+        const turnedOn = await call(client, "agent-launch", { campaign_id: "mail-1", ...yes, unsubscribe_link: true });
+        assert.notEqual(turnedOn.isError, true);
+        assert.equal(runs().at(-1).body.unsubscribe_link, true);
+        assert.deepEqual(runs().at(-1).body.approval, { approved: true, token: "tok-abc", note: "Approved by the person in chat" });
+        assert.equal(data(turnedOn).unsubscribe_link, true);
+        assert.match(text(turnedOn), /Each email ends with a visible unsubscribe line\./);
+        const onKey = runs().at(-1).idempotencyKey;
+
+        // Omitted: not sent, no campaign read, and the key is the one it always was.
+        const before = calls.length;
+        const omitted = await call(client, "agent-launch", { campaign_id: "mail-1", ...yes });
+        assert.deepEqual(calls.slice(before).map((entry) => `${entry.method} ${entry.path}`), ["POST /campaigns/mail-1/run"]);
+        assert.equal("unsubscribe_link" in runs().at(-1).body, false);
+        assert.equal(data(omitted).unsubscribe_link, false);
+        assert.doesNotMatch(text(omitted), /visible unsubscribe line/);
+        const omittedKey = runs().at(-1).idempotencyKey;
+
+        const turnedOff = await call(client, "agent-launch", { campaign_id: "mail-1", ...yes, unsubscribe_link: false });
+        assert.equal(runs().at(-1).body.unsubscribe_link, false);
+        assert.equal(data(turnedOff).unsubscribe_link, false);
+        // Another choice is another request, never the earlier call's stored answer.
+        assert.equal(new Set([onKey, omittedKey, runs().at(-1).idempotencyKey]).size, 3);
+        assert.match(omittedKey, /^launch-[0-9a-f]{40}$/);
+
+        // Not an email campaign: turning it on is refused before anything starts, and false is simply not sent.
+        const count = runs().length;
+        const refused = await call(client, "agent-launch", { campaign_id: "camp-3", ...yes, unsubscribe_link: true });
+        assert.equal(refused.isError, true);
+        assert.equal(
+            text(refused),
+            "Launch: not started. The unsubscribe line is for email campaigns only, and this campaign is on LinkedIn. Tell the person, and call again without unsubscribe_link."
+        );
+        assert.equal(runs().length, count);
+        const linkedin = await call(client, "agent-launch", { campaign_id: "camp-3", ...yes, unsubscribe_link: false });
+        assert.equal(data(linkedin).status, "running");
+        assert.equal("unsubscribe_link" in runs().at(-1).body, false);
+        assert.equal("unsubscribe_link" in data(linkedin), false);
+
+        // Never claims a line the service did not say it knows.
+        const older = await call(client, "agent-launch", { campaign_id: "mail-old", ...yes, unsubscribe_link: true });
+        assert.equal(runs().at(-1).body.unsubscribe_link, true);
+        assert.equal("unsubscribe_link" in data(older), false);
+        assert.doesNotMatch(text(older), /visible unsubscribe line/);
+    });
+});
+
 test("agent-replies lists people waiting for an answer and nothing else about them", async () => {
     const { client: agents, calls } = fakeAgents({
         "GET /campaigns/camp-1": { id: "camp-1", name: "Restaurants", provider_response: UPSTREAM },
