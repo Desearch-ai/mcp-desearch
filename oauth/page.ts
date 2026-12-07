@@ -1,4 +1,4 @@
-import { isLoopbackRedirect, redirectHostname } from "./redirects.js";
+import { isLocalAppRedirect, redirectHostname } from "./redirects.js";
 
 function escapeHtml(value: string): string {
     return value
@@ -90,7 +90,7 @@ export function authorizePage(fields: AuthorizePageFields): string {
  * them nothing: there the app's own name is shown, and that it is on this computer.
  */
 function connectTarget(fields: AuthorizePageFields): string {
-    if (isLoopbackRedirect(fields.redirectUri)) {
+    if (isLocalAppRedirect(fields.redirectUri)) {
         const name = fields.clientName.replace(/\s+/g, " ").trim().slice(0, 60);
         return name
             ? `<span class="host">${escapeHtml(name)}</span>, an app on this computer`

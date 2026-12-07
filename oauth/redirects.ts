@@ -2,7 +2,8 @@
  * Redirect URIs accepted at registration and at /authorize.
  * Hosted clients use fixed HTTPS callbacks. Native clients use a loopback
  * redirect whose port changes every session (RFC 8252), so the port is ignored
- * for localhost and 127.0.0.1.
+ * for localhost and 127.0.0.1. One desktop app, Cursor, uses its own URL scheme
+ * (RFC 8252 section 7.1): that exact string only, see APP_SCHEME_REDIRECTS.
  */
 
 const EXACT_REDIRECTS = new Set([
@@ -63,7 +64,32 @@ function isLoopbackHost(hostname: string): boolean {
     return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
+/**
+ * Desktop apps that take the sign-in back on their own URL scheme. Compared as
+ * the exact raw string: no URL parsing or normalisation, no other path or host,
+ * no query or fragment, nothing else on the scheme. The value is the CSP
+ * form-action source the sign-in page needs: Chrome checks form-action on the
+ * redirect after the API key form and matches a custom scheme only with a
+ * scheme source.
+ *
+ * Cursor (3.31.15, cursor-mcp extension) registers its hosted and loopback
+ * callbacks together with this one, and after invalid_redirect_uri registers
+ * this one alone. PKCE S256 is required of every client (flow.ts), so a code
+ * caught by another app that claims the scheme cannot be exchanged.
+ */
+const APP_SCHEME_REDIRECTS: ReadonlyMap<string, string> = new Map([
+    ["cursor://anysphere.cursor-mcp/oauth/callback", "cursor:"],
+]);
+
+/** The form-action source for an allowed app-scheme callback, or undefined. */
+export function appSchemeFormAction(value: string): string | undefined {
+    return APP_SCHEME_REDIRECTS.get(value);
+}
+
 export function isAllowedRedirectUri(value: string): boolean {
+    if (APP_SCHEME_REDIRECTS.has(value)) {
+        return true;
+    }
     let url: URL;
     try {
         url = new URL(value);
@@ -135,6 +161,14 @@ export function isLoopbackRedirect(value: string): boolean {
     } catch {
         return false;
     }
+}
+
+/**
+ * The code goes back to an app on the person's own computer: a loopback
+ * callback or an allowed app-scheme one. Pages name the app, not a host.
+ */
+export function isLocalAppRedirect(value: string): boolean {
+    return APP_SCHEME_REDIRECTS.has(value) || isLoopbackRedirect(value);
 }
 
 export function redirectHostname(value: string): string {

@@ -1667,6 +1667,217 @@ test("VS Code hosted callback completes code and token exchange", async () => {
     });
 });
 
+// Cursor 3.31.15 (cursor-mcp extension): the first registration lists its hosted
+// callback, a loopback one and its own scheme; after invalid_redirect_uri it
+// registers its own scheme alone.
+const CURSOR_CALLBACK = "cursor://anysphere.cursor-mcp/oauth/callback";
+const CURSOR_FIRST_REGISTRATION = {
+    redirect_uris: [
+        "https://www.cursor.com/agents/mcp/oauth/callback",
+        "http://localhost:8787/callback",
+        CURSOR_CALLBACK,
+    ],
+    token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    client_name: "Cursor",
+};
+const CURSOR_RETRY_REGISTRATION = { ...CURSOR_FIRST_REGISTRATION, redirect_uris: [CURSOR_CALLBACK] };
+
+test("Cursor registers its own-scheme callback on the retry and signs in with PKCE", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const registerBody = (body) =>
+                fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+
+            // Cursor's hosted callback is not on the list, so its first try still fails...
+            const first = await registerBody(CURSOR_FIRST_REGISTRATION);
+            assert.equal(first.status, 400);
+            assert.equal((await first.json()).error, "invalid_redirect_uri");
+            // ...and the retry with its own scheme alone succeeds.
+            const retry = await registerBody(CURSOR_RETRY_REGISTRATION);
+            assert.equal(retry.status, 201);
+            const client = await retry.json();
+            assert.deepEqual(client.redirect_uris, [CURSOR_CALLBACK]);
+            assert.equal(client.token_endpoint_auth_method, "none");
+
+            const { verifier, challenge } = pkce();
+            const resource = `${origin}/mcp`;
+            const fields = {
+                response_type: "code",
+                client_id: client.client_id,
+                redirect_uri: CURSOR_CALLBACK,
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state: "cursor-state",
+                scope: "mcp offline_access",
+                resource,
+            };
+            const page = await fetch(`${origin}/authorize?${new URLSearchParams(fields)}`);
+            assert.equal(page.status, 200);
+            const directives = (page.headers.get("content-security-policy") ?? "")
+                .split(";")
+                .map((directive) => directive.trim());
+            assert.equal(
+                directives.find((directive) => directive.startsWith("form-action ")),
+                "form-action 'self' cursor:"
+            );
+            const html = await page.text();
+            assert.match(html, /<span class="host">Cursor<\/span>, an app on this computer/);
+            assert.equal(html.includes('<span class="host">anysphere'), false);
+
+            const submitted = await fetch(`${origin}/authorize`, {
+                method: "POST",
+                redirect: "manual",
+                headers: { "content-type": "application/x-www-form-urlencoded", origin },
+                body: new URLSearchParams({ ...fields, api_key: API_KEY, decision: "allow" }),
+            });
+            assert.equal(submitted.status, 302);
+            const location = submitted.headers.get("location");
+            assert.ok(location.startsWith(`${CURSOR_CALLBACK}?`), location);
+            const params = new URL(location).searchParams;
+            assert.equal(params.get("state"), "cursor-state");
+            assert.equal(params.get("iss"), origin);
+            assert.equal(location.includes(API_KEY), false);
+            const code = params.get("code");
+            assert.ok(code?.startsWith("dsoc_"));
+
+            const exchange = (body) =>
+                fetch(`${origin}/token`, {
+                    method: "POST",
+                    headers: { "content-type": "application/x-www-form-urlencoded" },
+                    body: new URLSearchParams({
+                        grant_type: "authorization_code",
+                        code,
+                        redirect_uri: CURSOR_CALLBACK,
+                        client_id: client.client_id,
+                        resource,
+                        ...body,
+                    }),
+                });
+            // Another app that caught the redirect has the code but not Cursor's verifier.
+            const stolen = await exchange({ code_verifier: pkce().verifier });
+            assert.equal(stolen.status, 400);
+            assert.equal((await stolen.json()).error, "invalid_grant");
+            // The code is single use: after a failed exchange it is gone, even for Cursor.
+            const afterTheft = await exchange({ code_verifier: verifier });
+            assert.equal(afterTheft.status, 400);
+
+            // A fresh sign-in by Cursor itself completes.
+            const second = await fetch(`${origin}/authorize`, {
+                method: "POST",
+                redirect: "manual",
+                headers: { "content-type": "application/x-www-form-urlencoded", origin },
+                body: new URLSearchParams({ ...fields, state: "cursor-state-2", api_key: API_KEY, decision: "allow" }),
+            });
+            assert.equal(second.status, 302);
+            const secondCode = new URL(second.headers.get("location")).searchParams.get("code");
+            const token = await fetch(`${origin}/token`, {
+                method: "POST",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: secondCode,
+                    redirect_uri: CURSOR_CALLBACK,
+                    client_id: client.client_id,
+                    code_verifier: verifier,
+                    resource,
+                }),
+            });
+            assert.equal(token.status, 200);
+            assert.equal((await token.json()).token_type, "Bearer");
+
+            // Without PKCE the request goes back to Cursor as an error, with no code.
+            const noPkce = { ...fields };
+            delete noPkce.code_challenge;
+            delete noPkce.code_challenge_method;
+            const refused = await fetch(`${origin}/authorize?${new URLSearchParams(noPkce)}`, { redirect: "manual" });
+            assert.equal(refused.status, 302);
+            const refusedAt = new URL(refused.headers.get("location"));
+            assert.equal(refusedAt.searchParams.get("error"), "invalid_request");
+            assert.equal(refusedAt.searchParams.get("code"), null);
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("only Cursor's exact own-scheme callback is allowed; near misses stay rejected", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const client = await (
+                await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(CURSOR_RETRY_REGISTRATION),
+                })
+            ).json();
+            const { challenge } = pkce();
+            const rejected = [
+                `${CURSOR_CALLBACK}/`,
+                `${CURSOR_CALLBACK}?x=1`,
+                `${CURSOR_CALLBACK}#frag`,
+                `${CURSOR_CALLBACK}x`,
+                ` ${CURSOR_CALLBACK}`,
+                `${CURSOR_CALLBACK} `,
+                "cursor://anysphere.cursor-mcp/oauth/return",
+                "cursor://anysphere.cursor-mcp/OAUTH/callback",
+                "CURSOR://anysphere.cursor-mcp/oauth/callback",
+                "cursor://ANYSPHERE.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp:443/oauth/callback",
+                "cursor://user@anysphere.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp.evil.example/oauth/callback",
+                "cursor://evil.example/oauth/callback",
+                "cursor:anysphere.cursor-mcp/oauth/callback",
+                "cursor:///oauth/callback",
+                "cursor-nightly://anysphere.cursor-mcp/oauth/callback",
+                "vscode://anysphere.cursor-mcp/oauth/callback",
+                "grokbot://mcp/oauth/callback",
+                "https://anysphere.cursor-mcp/oauth/callback",
+                "https://www.cursor.com/agents/mcp/oauth/callback",
+                "https://www.cursor.com/bot/mcp/oauth/callback",
+            ];
+            for (const redirectUri of rejected) {
+                const response = await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ ...CURSOR_RETRY_REGISTRATION, redirect_uris: [redirectUri] }),
+                });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
+                const authorizeUrl = new URL(`${origin}/authorize`);
+                authorizeUrl.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: client.client_id,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "cursor",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                const authorize = await fetch(authorizeUrl, { redirect: "manual" });
+                assert.equal(authorize.status, 400, redirectUri);
+                const csp = authorize.headers.get("content-security-policy") ?? "";
+                assert.equal(csp.includes("cursor:"), false, redirectUri);
+                await authorize.text();
+            }
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
 test("authorize CSP allows extra hops only for ChatGPT, MCPBundles and VS Code callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
@@ -1717,6 +1928,7 @@ test("authorize CSP allows extra hops only for ChatGPT, MCPBundles and VS Code c
             if (!new URL(redirectUri).hostname.endsWith("vscode.dev")) {
                 assert.equal(csp.includes("vscode"), false, redirectUri);
             }
+            assert.equal(csp.includes("cursor:"), false, redirectUri);
             await page.text();
         }
     });
