@@ -96,10 +96,12 @@ const DesearchSettings = () => {
         </Text>
       )}
       <Input
+        type="password"
         name="desearchApiKey"
         label="Desearch API key"
-        placeholder="dt_..."
+        placeholder="dsr_..."
         value={apiKey}
+        onInput={(value: string) => setApiKey(value)}
         onChange={(value: string) => setApiKey(value)}
       />
       <Flex direction="row" gap="small">

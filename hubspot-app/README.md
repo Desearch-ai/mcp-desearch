@@ -16,13 +16,19 @@ A HubSpot app that adds a **Desearch research** card to Company and Contact reco
 
 1. Create a key in the [Desearch console](https://console.desearch.ai) if you don't have one.
 2. In HubSpot open **Settings** → **Integrations** → **Connected apps** → **Desearch** → **Settings**.
-3. Paste the key and click **Save key**.
+3. Paste the key (it is masked as you type) and click **Save key**.
 
 Desearch checks the key before saving it. The key is stored encrypted for your HubSpot account only and is never shown again. To replace it, paste a new key. To stop all searches, click **Remove key**.
 
 ## What the card shows
 
-Open a Company or Contact record, find the **Desearch research** card (record tab; you can move it in the record layout), and click **Run Desearch research**.
+The card is not on the record page until it is added once per object:
+
+1. Open any Company record, click **Customize record** (or **Customize tabs**), and choose the default view (or the view your team uses).
+2. Add a tab (for example **Desearch**), click **Add card**, open **Card library** → **Apps**, select **Desearch research**, and **Save**.
+3. Repeat for Contacts if you want the card there too.
+
+Then open a Company or Contact record, open that tab and click **Run Desearch research**.
 
 - **Web**: up to 5 web pages for the company name and domain, or the contact's name and company.
 - **X**: up to 5 recent X posts for the company name or the contact's name.

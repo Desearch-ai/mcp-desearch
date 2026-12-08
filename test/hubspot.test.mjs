@@ -253,6 +253,14 @@ test("install: redirects to HubSpot with exactly the approved scopes, the exact 
     assert.ok(![...kv.rows.keys()].some((k) => k.includes(state)), "state stored hashed");
 });
 
+test("settings page: the key field is masked, Save follows typing, placeholder is the real key prefix", () => {
+    const src = readFileSync(new URL("../hubspot-app/src/app/settings/DesearchSettings.tsx", import.meta.url), "utf8");
+    const input = src.slice(src.indexOf("<Input"), src.indexOf("/>", src.indexOf("<Input")));
+    assert.match(input, /type="password"/);
+    assert.match(input, /onInput=/);
+    assert.match(input, /placeholder="dsr_\.\.\."/);
+});
+
 test("app config: scopes, redirect and fetch URL match the backend contract", () => {
     const app = JSON.parse(readFileSync(new URL("../hubspot-app/src/app/app-hsmeta.json", import.meta.url)));
     assert.equal(app.config.auth.type, "oauth");
