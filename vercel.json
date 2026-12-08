@@ -1,6 +1,7 @@
 {
     "$schema": "https://openapi.vercel.sh/vercel.json",
     "buildCommand": "npm run build",
+    "crons": [{ "path": "/hubspot/sweep", "schedule": "0 3 * * *" }],
     "rewrites": [
         { "source": "/", "destination": "/api/health" },
         { "source": "/health", "destination": "/api/health" },
@@ -22,7 +23,8 @@
         { "source": "/connect/info", "destination": "/api/oauth-connect-info" },
         { "source": "/connect/complete", "destination": "/api/oauth-connect-complete" },
         { "source": "/connect/return", "destination": "/api/oauth-connect-return" },
-        { "source": "/l/:code", "destination": "/api/short-link?code=:code" }
+        { "source": "/l/:code", "destination": "/api/short-link?code=:code" },
+        { "source": "/hubspot/:hubspot_path*", "destination": "/api/hubspot" }
     ],
     "headers": [
         {
@@ -64,6 +66,9 @@
     ],
     "functions": {
         "api/mcp.js": {
+            "maxDuration": 60
+        },
+        "api/hubspot.js": {
             "maxDuration": 60
         }
     }

@@ -9,6 +9,7 @@ import { openaiAppsChallengeToken } from "./openai-apps-challenge.js";
 import { DIRECT_CLIENT_IP_HEADER } from "./oauth/client-ip.js";
 import { OAuthConfigError } from "./oauth/errors.js";
 import { handleOAuthHttp, resolveRequestCredential } from "./oauth/http.js";
+import { handleHubspotHttp } from "./hubspot/http.js";
 import { wwwAuthenticate, type WwwChallenge } from "./oauth/metadata.js";
 import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
@@ -465,6 +466,11 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
                 "Cross-Origin-Resource-Policy": "cross-origin",
             },
         }));
+    }
+
+    const hubspotResponse = await handleHubspotHttp(request);
+    if (hubspotResponse) {
+        return hubspotResponse;
     }
 
     const oauthResponse = await handleOAuthHttp(request);
