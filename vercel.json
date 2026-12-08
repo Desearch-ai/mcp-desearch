@@ -19,6 +19,10 @@
         { "source": "/register", "destination": "/api/oauth-register" },
         { "source": "/authorize", "destination": "/api/oauth-authorize" },
         { "source": "/token", "destination": "/api/oauth-token" },
+        { "source": "/connect/info", "destination": "/api/oauth-connect-info" },
+        { "source": "/connect/complete", "destination": "/api/oauth-connect-complete" },
+        { "source": "/connect/return", "destination": "/api/oauth-connect-return" },
+        { "source": "/l/:code", "destination": "/api/short-link?code=:code" },
         { "source": "/hubspot/:hubspot_path*", "destination": "/api/hubspot" }
     ],
     "headers": [

@@ -16,7 +16,7 @@ import {
 import { authorizePage, messagePage, type AuthorizePageFields } from "./page.js";
 import { authorizeKeyRateLimitConfig, registerRateLimitConfig, takeIpRateLimit } from "./rate-limit.js";
 import { logRejectedRedirects } from "./redirect-log.js";
-import { isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
+import { appSchemeFormAction, isAllowedRedirectUri, redirectsMatch } from "./redirects.js";
 import {
     accessTtlSec,
     codeTtlSec,
@@ -38,37 +38,64 @@ const HTML_HEADERS = {
 const EXTRA_FORM_ACTION_ORIGINS: Readonly<Record<string, readonly string[]>> = {
     "https://chatgpt.com": ["https://platform.openai.com"],
     "https://api.mcpbundles.com": ["https://www.mcpbundles.com"],
+    // VS Code's redirect pages answer with a 302 to the editor's own scheme.
+    // Chrome matches a custom scheme only with a scheme source: an exact
+    // "vscode://host" source is not enough.
+    "https://vscode.dev": ["vscode:", "vscode-insiders:"],
+    "https://insiders.vscode.dev": ["vscode:", "vscode-insiders:"],
 };
 
 /**
  * Chrome checks form-action on every redirect after a form POST, so allow the
  * validated callback origin plus known extra hops: ChatGPT's to the OpenAI platform
- * portal and MCPBundles' callback on to its Studio.
+ * portal, MCPBundles' callback on to its Studio, and VS Code's redirect page on
+ * to the editor.
  */
-function contentSecurityPolicy(redirectUri?: string): string {
-    const targets = ["'self'"];
+function contentSecurityPolicy(redirectUri?: string, extraFormActions: readonly string[] = []): string {
+    const targets = ["'self'", ...extraFormActions];
     if (redirectUri && isAllowedRedirectUri(redirectUri)) {
-        try {
-            const origin = new URL(redirectUri).origin;
-            if (/^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin)) {
-                targets.push(origin);
-                targets.push(...(EXTRA_FORM_ACTION_ORIGINS[origin] ?? []));
+        const appScheme = appSchemeFormAction(redirectUri);
+        if (appScheme) {
+            // A desktop app's own scheme: its origin is "null", so allow the scheme.
+            targets.push(appScheme);
+        } else {
+            try {
+                const origin = new URL(redirectUri).origin;
+                if (/^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin)) {
+                    targets.push(origin);
+                    targets.push(...(EXTRA_FORM_ACTION_ORIGINS[origin] ?? []));
+                }
+            } catch {
+                // The redirect was already rejected before a page is rendered.
             }
-        } catch {
-            // The redirect was already rejected before a page is rendered.
         }
     }
     return `default-src 'none'; style-src 'unsafe-inline'; form-action ${targets.join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
 }
 
-export function htmlResponse(status: number, html: string, redirectUri?: string): Response {
+export function htmlResponse(
+    status: number,
+    html: string,
+    redirectUri?: string,
+    extraFormActions: readonly string[] = []
+): Response {
     return new Response(html, {
         status,
         headers: {
             ...HTML_HEADERS,
-            "Content-Security-Policy": contentSecurityPolicy(redirectUri),
+            "Content-Security-Policy": contentSecurityPolicy(redirectUri, extraFormActions),
         },
     });
+}
+
+/**
+ * Sign-in on the Desearch console instead of a pasted API key (see connect.ts).
+ * Passed in by the router so this module does not depend on it.
+ */
+export interface DesearchSignIn {
+    /** The console's origin. The authorize form may redirect there after its POST. */
+    consoleOrigin: string;
+    start(request: Request, fields: AuthorizePageFields): Promise<Response>;
 }
 
 export function oauthError(status: number, error: string, description: string): Response {
@@ -94,7 +121,7 @@ function tooManyJson(retryAfterSec: number, description: string): Response {
     );
 }
 
-function redirectBack(redirectUri: string, issuer: string, params: Record<string, string>): Response {
+export function redirectBack(redirectUri: string, issuer: string, params: Record<string, string>): Response {
     const url = new URL(redirectUri);
     for (const [key, value] of Object.entries(params)) {
         if (value) {
@@ -333,13 +360,22 @@ function failAuthorize(
     return htmlResponse(400, messagePage("Connect Desearch", description));
 }
 
-export async function showAuthorize(request: Request): Promise<Response> {
+function signInFormActions(signIn?: DesearchSignIn): readonly string[] {
+    return signIn ? [signIn.consoleOrigin] : [];
+}
+
+export async function showAuthorize(request: Request, signIn?: DesearchSignIn): Promise<Response> {
     const query = readAuthorizeQuery(new URL(request.url).searchParams);
     const context = await authorizeContext(request, query);
     if (context instanceof Response) {
         return context;
     }
-    return htmlResponse(200, authorizePage(context.fields), context.fields.redirectUri);
+    return htmlResponse(
+        200,
+        authorizePage({ ...context.fields, desearchSignIn: Boolean(signIn) }),
+        context.fields.redirectUri,
+        signInFormActions(signIn)
+    );
 }
 
 function authorizePostForbidden(request: Request): Response | null {
@@ -375,7 +411,7 @@ function authorizePostForbidden(request: Request): Response | null {
     return htmlResponse(403, messagePage("Connect Desearch", "This sign-in form did not come from this site."));
 }
 
-export async function submitAuthorize(request: Request): Promise<Response> {
+export async function submitAuthorize(request: Request, signIn?: DesearchSignIn): Promise<Response> {
     const forbidden = authorizePostForbidden(request);
     if (forbidden) {
         return forbidden;
@@ -414,9 +450,18 @@ export async function submitAuthorize(request: Request): Promise<Response> {
         );
     }
     const apiKey = (form.get("api_key") ?? "").trim();
+    // Enter in the key field submits the form's first button, so a typed key wins over that button's value.
+    if (signIn && form.get("decision") === "desearch" && !apiKey) {
+        return signIn.start(request, fields);
+    }
     const checked = await checkDesearchApiKey(apiKey);
     if (!checked.ok) {
-        return htmlResponse(400, authorizePage({ ...fields, error: checked.message }), fields.redirectUri);
+        return htmlResponse(
+            400,
+            authorizePage({ ...fields, error: checked.message, desearchSignIn: Boolean(signIn) }),
+            fields.redirectUri,
+            signInFormActions(signIn)
+        );
     }
     const code = randomToken(AUTH_CODE_PREFIX, 32);
     const store = await getOAuthStore();

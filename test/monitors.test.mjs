@@ -861,6 +861,146 @@ test("monitor-trigger queues a run and reports a run already in progress", async
     });
 });
 
+// desearch-public-api #779: monthly_limit_usd on create and PATCH, the month's spend on the view.
+const LIMITED = { ...MONITOR, monthly_limit_usd: 5, spent_this_month_usd: 0.0213, items_this_month: 12 };
+
+test("monitor-create and monitor-update send monthly_limit_usd, and remove_monthly_limit sends null", async () => {
+    await withServer(async (client, mock) => {
+        mock.reply("POST", "/desearch/monitors", 201, LIMITED);
+        mock.reply("PATCH", MONITOR_PATH, 200, { ...LIMITED, monthly_limit_usd: 12.5 });
+        mock.reply("PATCH", MONITOR_PATH, 200, { ...LIMITED, monthly_limit_usd: null });
+        mock.reply("PATCH", MONITOR_PATH, 200, { ...LIMITED, name: "Kept limit" });
+        mock.reply("PATCH", MONITOR_PATH, 200, {
+            ...LIMITED,
+            monthly_limit_usd: 1,
+            status: "paused",
+            paused_reason: "monthly_limit",
+            next_run_at: "2027-01-01T00:00:00Z",
+        });
+
+        const created = await call(client, "monitor-create", { query: "Bittensor subnet launches", monthly_limit_usd: 5 });
+        assert.equal(created.monthly_limit_usd, 5);
+        assert.equal(created.spent_this_month_usd, 0.0213);
+        assert.equal(created.items_this_month, 12);
+        const raised = await call(client, "monitor-update", { monitor_id: MONITOR_ID, monthly_limit_usd: 12.5 });
+        assert.equal(raised.monthly_limit_usd, 12.5);
+        const removed = await call(client, "monitor-update", { monitor_id: MONITOR_ID, remove_monthly_limit: true });
+        assert.equal(removed.monthly_limit_usd, null);
+        // A null argument means omitted (CrewAI sends omitted arguments as null): the limit is kept.
+        const kept = await call(client, "monitor-update", { monitor_id: MONITOR_ID, name: "Kept limit", monthly_limit_usd: null });
+        assert.equal(kept.monthly_limit_usd, 5);
+        const lowered = await call(client, "monitor-update", { monitor_id: MONITOR_ID, monthly_limit_usd: 1 });
+        assert.equal(lowered.paused_reason, "monthly_limit");
+        assert.match(lowered.next, /^Paused at its monthly spend limit/);
+        assert.match(lowered.next, /starts again by itself/);
+
+        assert.deepEqual(
+            mock.seen.map((sent) => [sent.method, sent.path, sent.body]),
+            [
+                ["POST", "/desearch/monitors", { query: "Bittensor subnet launches", monthly_limit_usd: 5 }],
+                ["PATCH", MONITOR_PATH, { monthly_limit_usd: 12.5 }],
+                ["PATCH", MONITOR_PATH, { monthly_limit_usd: null }],
+                ["PATCH", MONITOR_PATH, { name: "Kept limit" }],
+                ["PATCH", MONITOR_PATH, { monthly_limit_usd: 1 }],
+            ]
+        );
+    });
+});
+
+test("monthly_limit_usd outside 1-10,000 or with more than 2 decimals is refused before any request", async () => {
+    await withServer(async (client, mock) => {
+        for (const monthly_limit_usd of [0.5, 0, -5, 10000.01, 5.255, "5"]) {
+            await rejects(client, "monitor-create", { query: "Bittensor subnet launches", monthly_limit_usd });
+            await rejects(client, "monitor-update", { monitor_id: MONITOR_ID, monthly_limit_usd });
+        }
+        await rejects(
+            client,
+            "monitor-update",
+            { monitor_id: MONITOR_ID, monthly_limit_usd: 5, remove_monthly_limit: true },
+            /^Update Monitor error: Send either remove_monthly_limit or monthly_limit_usd/
+        );
+        assert.equal(mock.seen.length, 0);
+        // Whole cents pass, at both ends of the range.
+        assert.deepEqual(monitorCreateBody({ query: "q q q", monthly_limit_usd: 1 }), { query: "q q q", monthly_limit_usd: 1 });
+        assert.deepEqual(monitorUpdateBody({ monitor_id: MONITOR_ID, monthly_limit_usd: 10000 }), { monthly_limit_usd: 10000 });
+        mock.reply("PATCH", MONITOR_PATH, 200, { ...LIMITED, monthly_limit_usd: 19.99 });
+        assert.equal((await call(client, "monitor-update", { monitor_id: MONITOR_ID, monthly_limit_usd: 19.99 })).monthly_limit_usd, 19.99);
+        assert.deepEqual(mock.seen[0].body, { monthly_limit_usd: 19.99 });
+    });
+});
+
+test("monthly limit errors are reported with their error_code", async () => {
+    await withServer(async (client, mock) => {
+        const belowRun = {
+            detail: "monthly_limit_usd is below what one run of this monitor can cost, so it would never run. Set at least max_run_cost_usd (see POST /desearch/monitors/estimate).",
+            error_code: "monthly_limit_below_run",
+        };
+        mock.reply("POST", "/desearch/monitors", 422, belowRun);
+        mock.reply("PATCH", MONITOR_PATH, 422, belowRun);
+        mock.reply("POST", `${MONITOR_PATH}/trigger`, 409, {
+            detail: "This run could take this month's spend past the monitor's monthly_limit_usd, so it did not start and nothing was charged. Raise the limit, or it runs again on the 1st (UTC).",
+            error_code: "monthly_limit_reached",
+        });
+
+        await rejects(
+            client,
+            "monitor-create",
+            { query: "Bittensor subnet launches", monthly_limit_usd: 1 },
+            /^Create Monitor error: HTTP 422: monthly_limit_usd is below what one run .* \(error_code: monthly_limit_below_run\)$/
+        );
+        await rejects(
+            client,
+            "monitor-update",
+            { monitor_id: MONITOR_ID, monthly_limit_usd: 1 },
+            /^Update Monitor error: HTTP 422: .* \(error_code: monthly_limit_below_run\)$/
+        );
+        await rejects(
+            client,
+            "monitor-trigger",
+            { monitor_id: MONITOR_ID },
+            /^Run Monitor Now error: HTTP 409: This run could take this month's spend past .*runs again on the 1st \(UTC\)\. \(error_code: monthly_limit_reached\)$/
+        );
+        assert.equal(mock.seen.length, 3);
+    });
+});
+
+test("monitor-run explains a run refused at the monthly limit", () => {
+    const step = monitorRunNextStep({ status: "failed", fail_reason: "monthly_limit_reached" });
+    assert.match(step, /^The run did not start/);
+    assert.match(step, /Nothing was held or charged/);
+    assert.match(step, /paused until the 1st \(UTC\)/);
+    assert.doesNotMatch(step, /billed only for what it used/);
+    assert.match(monitorNextStep({ status: "paused", paused_reason: "monthly_limit" }), /^Paused at its monthly spend limit/);
+    assert.match(monitorNextStep({ status: "paused", paused_reason: "user" }), /^Paused: no scheduled runs/);
+});
+
+test("monitor descriptions explain the monthly limit, the month's spend, and the pause until the 1st", async () => {
+    await withServer(async (client) => {
+        const { tools } = await client.listTools();
+        const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+        for (const name of ["monitor-create", "monitor-update", "monitor-trigger"]) {
+            assert.match(byName[name].description, /monthly_limit_usd/, name);
+            assert.match(byName[name].description, /1st \(UTC\)/, name);
+        }
+        const create = byName["monitor-create"].description;
+        assert.match(create, /fail_reason monthly_limit_reached, nothing is held or charged, monitor\.run\.failed goes to the webhook/);
+        assert.match(create, /422 monthly_limit_below_run/);
+        assert.match(byName["monitor-update"].description, /remove_monthly_limit removes it/);
+        assert.match(byName["monitor-update"].description, /422 monthly_limit_below_run/);
+        assert.match(byName["monitor-trigger"].description, /409 monthly_limit_reached/);
+        for (const name of ["monitor-create", "monitor-get", "monitor-list"]) {
+            assert.match(byName[name].description, /spent_this_month_usd/, name);
+            assert.match(byName[name].description, /items_this_month/, name);
+        }
+        for (const name of ["monitor-get", "monitor-list"]) {
+            assert.match(byName[name].description, /webhook_failing, or monthly_limit[,:] .*1st, UTC/, name);
+        }
+        const props = byName["monitor-create"].inputSchema.properties;
+        assert.match(props.monthly_limit_usd.description, /1-10,000, at most 2 decimals/);
+        assert.match(byName["monitor-update"].inputSchema.properties.remove_monthly_limit.description, /monthly_limit_usd: null/);
+    });
+});
+
 test("monitor-runs pages a monitor's runs", async () => {
     await withServer(async (client, mock) => {
         mock.reply("GET", `${MONITOR_PATH}/runs`, 200, { runs: [RUN], next_cursor: "cursor-2" });

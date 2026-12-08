@@ -1,6 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+    ErrorCode,
+    GetPromptRequestSchema,
     ListPromptsRequestSchema,
+    McpError,
     ListResourcesRequestSchema,
     ListResourceTemplatesRequestSchema,
     ListToolsRequestSchema,
@@ -10,7 +13,10 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
-import { createDesearchApi, type DesearchApi } from "./desearch-api.js";
+import { priceUsd } from "./search-prices.js";
+import { xResultShape } from "./x-compact.js";
+import { createShortLink } from "./oauth/short-link.js";
+import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
 import {
     PEOPLE_EXPORT_DEFAULT_ROWS,
     PEOPLE_EXPORT_FORMATS,
@@ -23,7 +29,9 @@ import {
     PEOPLE_METADATA_VALUE_MAX,
     PEOPLE_PLATFORMS,
     PEOPLE_PROFILE_SORTS,
+    PEOPLE_ACTIVE_WITHIN_DAYS_MAX,
     PEOPLE_SEARCH_FILTERS,
+    PEOPLE_SEARCH_MAX_BUDGET_USD,
     PEOPLE_TASK_STATUSES,
     controlPeopleTask,
     exportPeople,
@@ -61,6 +69,8 @@ import {
     MONITOR_METADATA_KEY_MAX,
     MONITOR_METADATA_MAX_KEYS,
     MONITOR_METADATA_VALUE_MAX,
+    MONITOR_MONTHLY_LIMIT_MAX,
+    MONITOR_MONTHLY_LIMIT_MIN,
     MONITOR_NAME_MAX,
     MONITOR_QUERY_MAX,
     MONITOR_QUERY_MIN,
@@ -81,11 +91,13 @@ import {
     updateMonitor,
     type MonitorClient,
 } from "./monitors.js";
-import { FACEBOOK_SEARCH_SORTS, runSocialAction, socialActionNames, type SocialPlatform } from "./social.js";
+import { FACEBOOK_SEARCH_SORTS, NEXT_CURSOR_HEADER, runSocialAction, socialActionNames, type SocialPlatform } from "./social.js";
 import { AI_SEARCH_TOOLS, WEB_LINK_TOOLS, toolIdSchema } from "./tool-sources.js";
+import { agentsConfig, createAgentsClient, type AgentsClient } from "./agents-client.js";
+import { AGENT_INSTRUCTIONS, AGENT_LEAD, AGENT_PROMPTS, registerAgentTools } from "./agents-tools.js";
 
 export const SERVER_NAME = "Desearch";
-export const SERVER_VERSION = "0.13.0";
+export const SERVER_VERSION = "0.14.0";
 export const SERVER_TITLE = "Desearch";
 export const SERVER_WEBSITE_URL = "https://www.desearch.ai";
 
@@ -113,6 +125,7 @@ interface XSearchPayload {
     min_retweets?: number;
     min_replies?: number;
     min_likes?: number;
+    cursor?: string;
 }
 
 interface PageContentPayload {
@@ -131,11 +144,11 @@ interface DesearchClient {
     aiXLinksSearch(payload: { prompt: string; count?: number }): Promise<unknown>;
     xPostsByUrls(payload: { urls: string[] }): Promise<unknown>;
     xPostById(payload: { id: string }): Promise<unknown>;
-    xPostsByUser(payload: { user: string; query?: string; count?: number }): Promise<unknown>;
+    xPostsByUser(payload: { user: string; query?: string; count?: number; cursor?: string }): Promise<unknown>;
     xPostRetweeters(payload: { id: string; cursor?: string }): Promise<unknown>;
     xUserPosts(payload: { username: string; cursor?: string }): Promise<unknown>;
-    xUserReplies(payload: { user: string; count?: number; query?: string }): Promise<unknown>;
-    xPostReplies(payload: { post_id: string; count?: number; query?: string }): Promise<unknown>;
+    xUserReplies(payload: { user: string; count?: number; query?: string; cursor?: string }): Promise<unknown>;
+    xPostReplies(payload: { post_id: string; count?: number; query?: string; cursor?: string }): Promise<unknown>;
     xTrends(payload: { woeid: number; count?: number }): Promise<unknown>;
     extract(payload: PageContentPayload): Promise<unknown>;
     webCrawl(payload: PageContentPayload): Promise<unknown>;
@@ -196,9 +209,58 @@ function meteredClient(client: DesearchClient): DesearchClient {
     return metered as unknown as DesearchClient;
 }
 
+/** The X routes that page with a cursor, by the desearch-js method that calls them. */
+const X_PAGE_PATHS = {
+    xSearch: "/twitter",
+    xPostsByUser: "/twitter/post/user",
+    xUserReplies: "/twitter/replies",
+    xPostReplies: "/twitter/replies/post",
+} as const;
+
+type XPageMethod = keyof typeof X_PAGE_PATHS;
+
+/** One page of an X route: the API body (a list of posts) and, when there is another page, its cursor. */
+interface XPage {
+    body: unknown;
+    nextCursor?: string;
+}
+
+type XPager = (method: XPageMethod, payload: Record<string, QueryValue>) => Promise<XPage>;
+
+/**
+ * These four routes send the next page's cursor only as the `x-desearch-next-cursor` response
+ * header, and desearch-js 1.5 returns no headers, so the server calls them directly
+ * (desearch-api.ts) with the query parameters desearch-js would send. The direct caller records
+ * the call's cost the same way. An injected test client (`client`) answers through its own
+ * method, with no next page.
+ */
+function xPagerFor(api: DesearchApi, injected?: DesearchClient): XPager {
+    if (injected) {
+        return async (method, payload) => ({
+            body: await (injected[method] as (payload: Record<string, QueryValue>) => Promise<unknown>)(payload),
+        });
+    }
+    return async (method, payload) => {
+        const response = await api("GET", X_PAGE_PATHS[method], { query: payload });
+        return { body: response.data, nextCursor: response.headers.get(NEXT_CURSOR_HEADER) || undefined };
+    };
+}
+
 // desearch-js 1.5 publishes a default class. Node16 resolution types that package
 // as a module namespace, so the constructor is applied through a cast.
 const Desearch = DesearchImport as unknown as new (apiKey: string) => DesearchClient;
+
+/**
+ * The desearch-js client for a key, on the same host as the direct calls (DESEARCH_API_BASE).
+ * desearch-js 1.5 has no host option: its constructor sets `baseURL` to https://api.desearch.ai
+ * and each request goes to `${baseURL}${path}`, so the host is set after construction.
+ * test/api-base.test.mjs fails if a desearch-js release stops honouring it.
+ */
+function sdkClientFor(apiKey: string, baseUrl: string = DESEARCH_API_BASE_URL): DesearchClient {
+    const client = new Desearch(apiKey);
+    (client as unknown as { baseURL: string }).baseURL = baseUrl;
+    return client;
+}
 
 type ToolResult = {
     content: { type: "text"; text: string }[];
@@ -313,6 +375,9 @@ const MONITOR_WEBHOOK_TEST: ToolAnnotations = {
     idempotentHint: false,
     openWorldHint: true,
 };
+
+/** What every X read tool costs, at the list price (search-prices.ts). */
+const X_PRICE = " Cost: $0.15 per 1,000 posts returned, from the Desearch balance: up to $0.003 for 20 posts.";
 
 const optionalPostCount = z
     .number()
@@ -473,7 +538,7 @@ function companyTaskFields(): Record<string, z.ZodTypeAny> {
             .min(1)
             .optional()
             .describe(
-                "The leaders to look for: any of 'ceo', 'founder', 'cto', 'cfo', 'coo', 'cmo', 'president', 'owner', 'managing_director' (API default ['ceo', 'founder', 'cto', 'cfo']). A managing director (Geschäftsführer) counts as 'ceo' when 'ceo' is asked for."
+                "The leaders to look for: any of 'ceo', 'founder', 'cto', 'cfo', 'coo', 'cmo', 'president', 'owner', 'managing_director', 'editor', 'author', 'partner' (API default ['ceo', 'founder', 'cto', 'cfo']). A managing director (Geschäftsführer) counts as 'ceo' when 'ceo' is asked for. 'editor' and 'author' (bylines) are for blogs and publications, 'partner' for investment firms; they are looked for only when asked."
             ),
         infer_emails: z
             .boolean()
@@ -658,6 +723,25 @@ function monitorMetadata() {
         );
 }
 
+/**
+ * `monthly_limit_usd`: 1 to 10,000 USD in whole cents. The cents rule is a refinement rather
+ * than an advertised `multipleOf`, which some MCP clients do not accept (and 0.01 is not exact
+ * in floating point).
+ */
+function monitorMonthlyLimit() {
+    return z
+        .number()
+        .min(MONITOR_MONTHLY_LIMIT_MIN)
+        .max(MONITOR_MONTHLY_LIMIT_MAX)
+        .refine((value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6, {
+            message: "monthly_limit_usd takes at most 2 decimals",
+        })
+        .optional()
+        .describe(
+            `The most this monitor may spend in a calendar month (UTC), in USD: ${MONITOR_MONTHLY_LIMIT_MIN}-${MONITOR_MONTHLY_LIMIT_MAX.toLocaleString("en-US")}, at most 2 decimals, example: 5. No limit by default. A run that could take this month's spend past it does not start, and the monitor pauses until the 1st (UTC). It must be at least the monitor's max_run_cost_usd (see monitor-estimate), or the API answers 422 monthly_limit_below_run.`
+        );
+}
+
 // Fields monitor-create and monitor-update share. A new schema per field.
 function monitorSettingsFields(): Record<string, z.ZodTypeAny> {
     return {
@@ -701,11 +785,15 @@ function monitorSettingsFields(): Record<string, z.ZodTypeAny> {
                 "Events sent to webhook_url: 'monitor.items.found' (a run kept at least one item), 'monitor.run.completed' (every completed run), 'monitor.run.failed'. API default ['monitor.items.found', 'monitor.run.failed']. Needs webhook_url."
             ),
         metadata: monitorMetadata().optional(),
+        monthly_limit_usd: monitorMonthlyLimit(),
     };
 }
 
 const MONITOR_BILLING =
-    "Creating, reading, changing, and deleting monitors is free. Each run is billed when it ends: its searches at their list price (TikTok, Instagram, Facebook, and Meta ads per read, $3.00 per 1,000 reads ($0.003 a read), whatever the number of posts: one read per watched account, hashtag, or Facebook page, per TikTok keyword search, and per Ad Library search; an empty or private TikTok account takes two reads, so the hold counts two per TikTok account; a watched X account about $0.003, its 20-post timeline; a watched subreddit, YouTube channel, or Threads account $0.00207 each; ten watched accounts cost about ten searches), AI screening at $0.05 per 1,000 new items screened, and the summary's LLM usage plus 50% when summary is on. A run with no new items still pays for its searches. While a run is queued or running, its most (max_run_cost_usd) is held on the balance; it is billed what it used and the rest is released. A run that cannot be held fails with insufficient_credits and pauses the monitor. Use monitor-estimate for the cost of a configuration.";
+    "Creating, reading, changing, and deleting monitors is free. Each run is billed when it ends: its searches at their list price (TikTok, Instagram, Facebook, and Meta ads per read, $3.00 per 1,000 reads ($0.003 a read), whatever the number of posts: one read per watched account, hashtag, or Facebook page, per TikTok keyword search, and per Ad Library search; an empty or private TikTok account takes two reads, so the hold counts two per TikTok account; a watched X account about $0.003, its 20-post timeline; a watched subreddit, YouTube channel, or Threads account $0.00207 each; ten watched accounts cost about ten searches), AI screening at $0.05 per 1,000 new items screened, and the summary's LLM usage plus 50% when summary is on. A run with no new items still pays for its searches. While a run is queued or running, its most (max_run_cost_usd) is held on the balance; it is billed what it used and the rest is released. A run that cannot be held fails with insufficient_credits and pauses the monitor. With a monthly spend limit (monthly_limit_usd), a run that could take this calendar month's spend (UTC) past the limit does not start: it is recorded as failed with fail_reason monthly_limit_reached, nothing is held or charged, monitor.run.failed goes to the webhook, and the monitor pauses (paused_reason monthly_limit) until the 1st (UTC), when it starts again by itself; raising or removing the limit starts it at once. Use monitor-estimate for the cost of a configuration.";
+
+const MONITOR_LIMIT_VIEW =
+    "monthly_limit_usd (null: no limit), spent_this_month_usd (what this month's runs were billed, plus what a run in progress still holds), items_this_month";
 
 const MONITOR_HOW =
     "Each run searches its sources inside a window that starts where the previous run ended (or, for a source with watched accounts or hashtags, reads each feed's newest posts), drops everything the monitor has already seen, and screens the new items with an AI classifier: relevant (about what the query watches), new_info (news rather than an evergreen page), and one yes/no question per criterion. score is the lowest of relevant and the criteria x 100; an item is kept at min_score (0 keeps every new post). Read kept items with monitor-items or monitor-run; with a webhook they are also POSTed to it, signed with webhook_secret.";
@@ -868,6 +956,80 @@ function ok(value: unknown): ToolResult {
     };
 }
 
+/** An X tool's result: compact when asked or when the full one is too long for an assistant (x-compact.ts). */
+function xOk(value: unknown, compact: boolean | undefined): ToolResult {
+    const shaped = xResultShape(value, compact);
+    return {
+        content: [
+            { type: "text", text: JSON.stringify(shaped.value, null, 2) },
+            ...(shaped.note ? [{ type: "text" as const, text: shaped.note }] : []),
+        ],
+    };
+}
+
+/**
+ * A page of an X route: the posts as xOk shapes them, unchanged, then, when there is another
+ * page, one more block with next_cursor and how to ask for that page.
+ */
+function xPageOk(page: XPage, compact: boolean | undefined, tool: string): ToolResult {
+    const result = xOk(page.body, compact);
+    if (!page.nextCursor) return result;
+    const next = {
+        next_cursor: page.nextCursor,
+        next: `More posts: call ${tool} again with the same arguments and cursor set to next_cursor, unchanged. A cursor works for 24 hours.`,
+    };
+    const [posts, ...rest] = result.content;
+    return { ...result, content: [posts, { type: "text", text: JSON.stringify(next, null, 2) }, ...rest] };
+}
+
+/**
+ * The cursor argument of the X tools that page. A search cursor carries the posts already
+ * returned, so it grows page by page; the API signs ones up to 8,192 bytes (SOCIAL_MAX_HEADER_BYTES).
+ */
+const xPageCursor = z
+    .string()
+    .min(1)
+    .max(8192)
+    .optional()
+    .describe(
+        "next_cursor from the previous page of this tool, sent back unchanged with the same other arguments. Omit it for the first page. A cursor works for 24 hours; any other value is refused (HTTP 422, not charged)."
+    );
+
+/** The compact option of every X read tool. */
+const xCompact = z
+    .boolean()
+    .optional()
+    .describe(
+        "true: each post as who posted (name, handle, bio, location, followers), its text, link, date and counts, about a tenth of the size; use it to find people. false: every field. Omitted: every field, unless the result is too long for an assistant, then compact."
+    );
+
+/**
+ * Claude Code reads only structuredContent when a result has it, so the cost line in the text never reaches it
+ * (round 4: fetch "has no cost line"). A result whose structuredContent has a metadata object of strings (fetch)
+ * gets the cost there too, which its output schema allows.
+ */
+function withCostInMetadata(result: ToolResult, costUsd: number | undefined): ToolResult {
+    const metadata = result.structuredContent?.metadata;
+    if (typeof costUsd !== "number" || result.isError || !isPlainObject(metadata) || !Object.values(metadata).every((value) => typeof value === "string")) {
+        return result;
+    }
+    const cost = `${priceUsd(costUsd)} from the Desearch balance`;
+    return { ...result, structuredContent: { ...result.structuredContent, metadata: { ...metadata, cost } } };
+}
+
+/** Searches that hold their most at the start and settle to what they deliver when they end. */
+const HOLDING_TOOLS = new Set(["people-search", "company-search"]);
+
+/**
+ * The cost line under a paid result, every decimal kept: round 6 printed "$0.07" for a $0.075 hold. A search that
+ * holds its most at the start says so, since the person pays only for what it delivers.
+ */
+export function costLine(name: string, costUsd: number): string {
+    return HOLDING_TOOLS.has(name) && costUsd > 0
+        ? `Cost of this call: ${priceUsd(costUsd)} held from the Desearch balance; the person pays only for what it delivers, and the rest comes back when it ends.`
+        : `Cost of this call: ${priceUsd(costUsd)} from the Desearch balance.`;
+}
+
 function structured(value: Record<string, unknown>): ToolResult {
     return {
         content: [{ type: "text", text: JSON.stringify(value) }],
@@ -920,6 +1082,86 @@ function searchResultsFrom(value: unknown): { id: string; title: string; url: st
     }
     return out;
 }
+
+/** The most characters of a page fetch returns at once: a 72,353-character page went over Claude Code's limit. */
+export const FETCH_MAX_CHARS = 20_000;
+/** With a query: the page's opening (a byline, a date) and at most this many matching passages. */
+const FETCH_OPENING_CHARS = 800;
+const FETCH_PASSAGES = 8;
+
+/**
+ * The part of a page's text a fetch returns: with query, the opening and the passages that match it,
+ * in page order; else FETCH_MAX_CHARS from offset, with where to continue. Metadata values are strings.
+ */
+export function fetchPart(whole: string, options: { query?: string; offset?: number }): { text: string; metadata: Record<string, string> } {
+    const total = whole.length;
+    const words = (options.query ?? "")
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((word) => word.length >= 3);
+    if (words.length) {
+        const passages = whole
+            .split(/\n\s*\n|\n(?=[^\n]{0,80}\n)/)
+            .map((text, index) => ({ text: text.trim(), index }))
+            .filter((entry) => entry.text.length > 0);
+        const scored = passages
+            .map((entry) => {
+                const lower = entry.text.toLowerCase();
+                return { ...entry, score: words.reduce((sum, word) => sum + (lower.includes(word) ? 1 : 0), 0) };
+            })
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) => b.score - a.score || a.index - b.index)
+            .slice(0, FETCH_PASSAGES)
+            .sort((a, b) => a.index - b.index)
+            .map((entry) => (entry.text.length > 1500 ? `${entry.text.slice(0, 1499)}…` : entry.text));
+        const opening = whole.slice(0, FETCH_OPENING_CHARS).trim();
+        return {
+            text: [opening, ...passages.length && scored.length ? ["…", ...scored] : ["(No passage matches the query.)"]].join("\n\n"),
+            metadata: { mode: "passages", query: options.query ?? "", matching_passages: String(scored.length), total_chars: String(total) },
+        };
+    }
+    const start = Math.min(Math.max(0, options.offset ?? 0), total);
+    const end = Math.min(total, start + FETCH_MAX_CHARS);
+    const more = total - end;
+    return {
+        text: more > 0 ? `${whole.slice(start, end)}\n\n[Truncated: ${more.toLocaleString("en-US")} more characters. Call fetch again with offset ${end} for the rest, or with query for the passages that matter.]` : whole.slice(start, end),
+        metadata: { total_chars: String(total), ...(start > 0 ? { offset: String(start) } : {}), ...(more > 0 ? { truncated: "true", next_offset: String(end) } : {}) },
+    };
+}
+
+/**
+ * A page as extract or web-crawl returns it, with at most FETCH_MAX_CHARS of its content from offset and where to
+ * continue. Round 5: extract in HTML came back at 115, 269 and 709 KB, far over what an assistant reads at once.
+ */
+export function pagePart(value: unknown, offset: number | undefined, tool: string): unknown {
+    const cap = (whole: string): string => {
+        const total = whole.length;
+        const start = Math.min(Math.max(0, offset ?? 0), total);
+        const end = Math.min(total, start + FETCH_MAX_CHARS);
+        const more = total - end;
+        const part = whole.slice(start, end);
+        return more > 0
+            ? `${part}\n\n[Truncated: ${more.toLocaleString("en-US")} more characters of ${total.toLocaleString("en-US")}. Call ${tool} again with offset ${end} for the rest, or fetch with query for only the passages that matter.]`
+            : part;
+    };
+    if (typeof value === "string") return cap(value);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+        const record = value as Record<string, unknown>;
+        for (const key of ["content", "text", "markdown", "html", "body"]) {
+            const field = record[key];
+            if (typeof field === "string") return { ...record, [key]: cap(field) };
+        }
+    }
+    return value;
+}
+
+/** Where a long page continues, for extract and web-crawl. */
+const pageOffset = z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(`Where to start in the page's content, from an earlier answer that was cut ("Call … again with offset N"). A page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time.`);
 
 function pageText(value: unknown): string {
     if (typeof value === "string") {
@@ -993,7 +1235,14 @@ function registerTool(
         if (Object.keys(cost).length === 0) {
             return result;
         }
-        return { ...result, _meta: { ...result._meta, ...cost } };
+        // Some clients never show `_meta` to the model, so the price also goes in one short line
+        // of text after the result, which the assistant can quote to the person.
+        const costUsd = cost.cost_usd;
+        const line =
+            typeof costUsd === "number" && !result.isError
+                ? [{ type: "text" as const, text: costLine(name, costUsd) }]
+                : [];
+        return { ...withCostInMetadata(result, costUsd), content: [...(result.content ?? []), ...line], _meta: { ...result._meta, ...cost } };
     };
     register(
         name,
@@ -1025,10 +1274,21 @@ export function createDesearchMcpServer(
     client?: DesearchClient,
     peopleClient?: PeopleClient,
     companyClient?: CompanyClient,
-    monitorClient?: MonitorClient
+    monitorClient?: MonitorClient,
+    agentsClient?: AgentsClient | null
 ): McpServer {
-    const desearch = meteredClient(client ?? new Desearch(apiKey));
+    // The agent tools exist only where the agents service is configured
+    // (agents-client.ts). `agentsClient` is a test seam; null turns them off.
+    const agentsSetup = agentsConfig();
+    const agents: AgentsClient | null =
+        agentsClient !== undefined
+            ? agentsClient
+            : agentsSetup && apiKey
+              ? createAgentsClient(apiKey, agentsSetup)
+              : null;
+    const desearch = meteredClient(client ?? sdkClientFor(apiKey));
     const api: DesearchApi = createDesearchApi(apiKey);
+    const xPage = xPagerFor(api, client ? desearch : undefined);
     const people = peopleClient ?? peopleClientFor(api);
     const companies = companyClient ?? companyClientFor(api);
     const monitors = monitorClient ?? monitorClientFor(api);
@@ -1043,7 +1303,9 @@ export function createDesearchMcpServer(
         serverInfo,
         {
             instructions:
-                "Search the public web and X with Desearch. Use search for titles and links, then fetch with a result URL to read the page. search-api is web search on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. ai-search covers X posts and web with an optional AI summary. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Monitors rerun a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watch chosen accounts there and on Instagram and Facebook) on a schedule and keep only new, relevant items: monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the account can still spend in USD (free). Calls need a Desearch API key.",
+                (agents ? `${AGENT_LEAD} ` : "") +
+                "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the account can still spend in USD (free). Calls need a Desearch API key." +
+                (agents ? AGENT_INSTRUCTIONS : ""),
         }
     );
 
@@ -1052,7 +1314,7 @@ export function createDesearchMcpServer(
         apiKey,
         "ai-search",
         "AI Search",
-        "AI Search over X (Twitter) posts and web (from the Desearch index), with an optional AI summary. Web results are capped at 20 per request. For web-only search, use search-api.",
+        "AI Search over X (Twitter) posts and web (from the Desearch index), with an optional AI summary. The older route, kept for existing users: prefer search-api for web search and x-search for X posts. Web results are capped at 20 per request.",
         {
             prompt: z.string().describe("Question, example: 'What is the latest news on AI?'"),
             tools: z
@@ -1130,7 +1392,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-search",
         "X Search",
-        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement. Sort stays Top.",
+        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement; sort picks Top (default) or Latest. The API reads X in pages of up to 20 posts and returns every post on the pages it read; when there are more, the result also gives next_cursor: call again with cursor for the next page. Cost: $0.15 per 1,000 posts returned (at least 10 a search, an empty one included), from the Desearch balance: up to $0.003 a page of 20, $0.015 for count 100.",
         {
             query: z
                 .string()
@@ -1139,9 +1401,20 @@ export function createDesearchMcpServer(
                 ),
             count: z
                 .number()
+                .int()
+                .min(1)
+                .max(100)
                 .optional()
                 .default(20)
-                .describe("Number of search results to return (default: 20), max is 100"),
+                .describe(
+                    "Posts wanted (1-100, default 20). The search reads whole pages of up to 20 posts and returns every post on them, each one billed: count 5 can return up to 20 posts, count 50 up to 60. Posts without the query's words are left out, so a page can hold fewer than 20. To read further, send cursor."
+                ),
+            sort: z
+                .enum(["Top", "Latest"])
+                .optional()
+                .default("Top")
+                .describe("Top (default): the posts X ranks highest. Latest: the newest posts first."),
+            cursor: xPageCursor,
             user: z.string().optional().describe("User to search for, example: 'elonmusk'"),
             start_date: z
                 .string()
@@ -1160,10 +1433,14 @@ export function createDesearchMcpServer(
             min_retweets: engagementThreshold("Minimum number of retweets."),
             min_replies: engagementThreshold("Minimum number of replies."),
             min_likes: engagementThreshold("Minimum number of likes."),
+            compact: xCompact,
         },
         async ({
+            compact,
             query,
             count,
+            sort,
+            cursor,
             user,
             start_date,
             end_date,
@@ -1178,12 +1455,13 @@ export function createDesearchMcpServer(
             min_likes,
         }) => {
             try {
-                return ok(
-                    await desearch.xSearch({
+                return xPageOk(
+                    await xPage("xSearch", {
                         query,
-                        sort: "Top",
+                        sort,
                         count,
                         ...definedFields({
+                            cursor,
                             user,
                             start_date,
                             end_date,
@@ -1197,7 +1475,9 @@ export function createDesearchMcpServer(
                             min_replies,
                             min_likes,
                         }),
-                    })
+                    }),
+                    compact,
+                    "x-search"
                 );
             } catch (error) {
                 return fail("X Search error", error);
@@ -1336,15 +1616,25 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-user",
         "Search X Posts by User",
-        "Search X (Twitter) posts by a specific user, with an optional keyword query.",
+        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             user: z.string().describe("User to search for, example: 'elonmusk'"),
             query: z.string().optional().describe("Advanced search query to filter this user's posts."),
-            count: optionalPostCount,
+            count: z
+                .number()
+                .int()
+                .min(1)
+                .max(100)
+                .optional()
+                .describe(
+                    "Posts wanted (1-100). The search reads whole pages of up to 20 posts and returns every post on them, each one billed: count 5 can return up to 20 posts. Without it, one page. To read further, send cursor."
+                ),
+            cursor: xPageCursor,
+            compact: xCompact,
         },
-        async ({ user, query, count }) => {
+        async ({ user, query, count, cursor, compact }) => {
             try {
-                return ok(await desearch.xPostsByUser({ user, query, count }));
+                return xPageOk(await xPage("xPostsByUser", definedFields({ user, query, count, cursor })), compact, "x-posts-by-user");
             } catch (error) {
                 return fail("X Posts By User error", error);
             }
@@ -1356,14 +1646,15 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-retweeters",
         "List X Post Retweeters",
-        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users.",
+        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users." + X_PRICE,
         {
             id: z.string().describe("The ID of the post to get retweeters for."),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
+            compact: xCompact,
         },
-        async ({ id, cursor }) => {
+        async ({ id, cursor, compact }) => {
             try {
-                return ok(await desearch.xPostRetweeters({ id, cursor }));
+                return xOk(await desearch.xPostRetweeters({ id, cursor }), compact);
             } catch (error) {
                 return fail("X Post Retweeters error", error);
             }
@@ -1375,14 +1666,15 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-posts",
         "Get X User Timeline",
-        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts.",
+        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts." + X_PRICE,
         {
             username: z.string().describe("Username to fetch posts for, example: 'elonmusk'"),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
+            compact: xCompact,
         },
-        async ({ username, cursor }) => {
+        async ({ username, cursor, compact }) => {
             try {
-                return ok(await desearch.xUserPosts({ username, cursor }));
+                return xOk(await desearch.xUserPosts({ username, cursor }), compact);
             } catch (error) {
                 return fail("X User Posts error", error);
             }
@@ -1394,15 +1686,17 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-replies",
         "Get X User Replies",
-        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query.",
+        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             user: z.string().describe("Username of the user to search for, example: 'elonmusk'"),
             count: optionalPostCount,
             query: z.string().optional().describe("Advanced search query to filter this user's posts and replies."),
+            cursor: xPageCursor,
+            compact: xCompact,
         },
-        async ({ user, count, query }) => {
+        async ({ user, count, query, cursor, compact }) => {
             try {
-                return ok(await desearch.xUserReplies({ user, count, query }));
+                return xPageOk(await xPage("xUserReplies", definedFields({ user, count, query, cursor })), compact, "x-user-replies");
             } catch (error) {
                 return fail("X User Replies error", error);
             }
@@ -1414,15 +1708,17 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-replies",
         "Get X Post Replies",
-        "Fetch replies to an X (Twitter) post, with an optional keyword query.",
+        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
         {
             post_id: z.string().describe("The ID of the post to fetch replies for."),
             count: optionalPostCount,
             query: z.string().optional().describe("Advanced search query to filter replies."),
+            cursor: xPageCursor,
+            compact: xCompact,
         },
-        async ({ post_id, count, query }) => {
+        async ({ post_id, count, query, cursor, compact }) => {
             try {
-                return ok(await desearch.xPostReplies({ post_id, count, query }));
+                return xPageOk(await xPage("xPostReplies", definedFields({ post_id, count, query, cursor })), compact, "x-post-replies");
             } catch (error) {
                 return fail("X Post Replies error", error);
             }
@@ -1434,11 +1730,11 @@ export function createDesearchMcpServer(
         apiKey,
         "extract",
         "Extract Page Content",
-        "Extract a public URL and return its content as plain text, markdown or HTML using Desearch. Markdown keeps headings, lists and tables. Text is the page's main content; set full_page for every section, such as opening hours or fee tables. A js_required error means the page needs js: true; blocked means the site refused or showed a bot check. Preferred over web-crawl for new integrations. API docs: https://www.desearch.ai/docs/api-reference/get-web-extract",
-        pageContentFields(),
-        async ({ url, format, js, wait, full_page }) => {
+        `Extract a public URL and return its content as plain text, markdown or HTML using Desearch. Markdown keeps headings, lists and tables. Text is the page's main content; set full_page for every section, such as opening hours or fee tables. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time (call again with offset for the rest); to find a name or a fact in a page, fetch with query is shorter. A js_required error means the page needs js: true; blocked means the site refused or showed a bot check. Preferred over web-crawl for new integrations. Cost: $0.0005 a page read ($0.0015 with js); each read is a paid call, so count it in what you told the person a task costs. API docs: https://www.desearch.ai/docs/api-reference/get-web-extract`,
+        { ...pageContentFields(), offset: pageOffset },
+        async ({ url, format, js, wait, full_page, offset }) => {
             try {
-                return ok(await desearch.extract({ url, format, js, wait, full_page }));
+                return ok(pagePart(await desearch.extract({ url, format, js, wait, full_page }), offset, "extract"));
             } catch (error) {
                 return fail("Extract error", error);
             }
@@ -1451,10 +1747,10 @@ export function createDesearchMcpServer(
         "web-crawl",
         "Crawl Web Page (Legacy)",
         "Crawl a public URL and return its content as plain text or HTML on the legacy Desearch /web/crawl route. The SDK marks webCrawl deprecated in favor of extract; this tool stays for parity with that route. Prefer extract for new integrations. API docs: https://www.desearch.ai/docs/guide/apis/extract-api",
-        pageContentFields(),
-        async ({ url, format, js, wait, full_page }) => {
+        { ...pageContentFields(), offset: pageOffset },
+        async ({ url, format, js, wait, full_page, offset }) => {
             try {
-                return ok(await desearch.webCrawl({ url, format, js, wait, full_page }));
+                return ok(pagePart(await desearch.webCrawl({ url, format, js, wait, full_page }), offset, "web-crawl"));
             } catch (error) {
                 return fail("Web Crawl error", error);
             }
@@ -1494,7 +1790,7 @@ export function createDesearchMcpServer(
         apiKey,
         "search-api",
         "Search API",
-        "Web search on the Desearch index (POST /search). Returns ranked pages, each with its title, URL, publication date when known, and the passage that best matches the query. Set summary: true for a short answer written from the results with numbered citations; [n] in summary.text refers to summary.citations[].index. Set page_text to add each page's full text. Returns { summary, results, meta, cost_usd, usage_count, service, currency }, with summary first when requested; summary is null and meta.notices says 'Summary unavailable.' when it could not be written. Use search for titles and links only, and web-search for SERP-style snippets.",
+        "Web search on the Desearch index (POST /search). Returns ranked pages, each with its title, URL, publication date when known, and the passage that best matches the query. Set summary: true for a short answer written from the results with numbered citations; [n] in summary.text refers to summary.citations[].index. Set page_text to add each page's full text. Returns { summary, results, meta, cost_usd, usage_count, service, currency }, with summary first when requested; summary is null and meta.notices says 'Summary unavailable.' when it could not be written. Use search for titles and links only, and web-search for SERP-style snippets. Cost: $0.30 per 1,000 results, 10 to 20 billed a call, from the Desearch balance: $0.003 for 10 results, at most $0.006.",
         {
             query: z.string().min(1).max(2000).describe("Search query, example: 'Who won the 2024 Nobel Prize in Physics?'"),
             mode: z
@@ -1822,22 +2118,29 @@ export function createDesearchMcpServer(
         apiKey,
         "fetch",
         "Fetch Page",
-        "Read a public page as text. Pass a URL returned by search.",
+        `Read a public page as text. Pass a URL returned by search. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time: metadata.next_offset says where to continue (call again with offset). With query, only the passages that match it come back, after the page's opening lines (where a byline usually is). Cost: $0.0005 a page read; each read is a paid call, so count it in what you told the person a task costs.`,
         {
             id: z.string().describe("URL of the page to read."),
+            query: z
+                .string()
+                .max(300)
+                .optional()
+                .describe("Words to look for, e.g. 'author editor booking fees': returns the page's opening and the passages that match, instead of the whole page."),
+            offset: z.number().int().min(0).optional().describe("Where to start in the page's text, from metadata.next_offset of an earlier call."),
         },
-        async ({ id }) => {
+        async ({ id, query, offset }) => {
             if (typeof id !== "string" || !/^https?:\/\//i.test(id)) {
                 return fail("Fetch error", new Error("id must be an http or https URL from search."));
             }
             try {
-                const text = pageText(await desearch.extract({ url: id, format: "text" }));
+                const whole = pageText(await desearch.extract({ url: id, format: "text" }));
+                const part = fetchPart(whole, { query, offset });
                 return structured({
                     id,
                     title: titleFromUrl(id),
-                    text,
+                    text: part.text,
                     url: id,
-                    metadata: { source: "desearch" },
+                    metadata: { source: "desearch", ...part.metadata },
                 });
             } catch (error) {
                 return fail("Fetch error", error);
@@ -1859,7 +2162,9 @@ export function createDesearchMcpServer(
         "people-search",
         "People Search",
         "Start a paid job billed to the user's Desearch balance: find people on X, YouTube, LinkedIn, or TikTok who match a plain-language description. Returns a task_id at once, with the task's status and reserved_cost_usd. " +
-            "Cost: the call reserves count times the platform's per-person price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the search ends you pay only for the people it delivered (final_cost_usd; a per-search minimum applies when it finds anyone; a search that finds no one is free) and the rest of the reservation is returned. " +
+            "One kind of person per search: never two named people at two companies in one description (a named leader at a known company: company-enrich with its website). " +
+            "Cost: without max_cost_usd, the call reserves count times the platform's per-person price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the search ends you pay only for the people it delivered (final_cost_usd; a per-search minimum applies when it finds anyone; a search that finds no one is free) and the rest of the reservation is returned. Such a search stops once it costs more than the people it found pay for (completion_reason cost_limit). " +
+            "Search budget: with max_cost_usd the whole budget is reserved, and the search goes on until it delivers count or spends the budget. Its search effort is billed where the people delivered do not cover it, up to the budget, even when it finds few people or none; the unused part is returned. Set max_cost_usd only when the user agreed to spend that amount, never on your own. " +
             "Data: each person comes back with a fit score, why they matched, their audience, and only the contacts and links they list publicly. Desearch reads public data only. X: public posts and public profile fields (bio, followers, website, location). YouTube: public channel pages (About section, subscribers, country, links) and the creator's own website for publicly listed contact details. LinkedIn: public posts and public profiles (headline, company, location, followers, about). TikTok: public videos and public profiles (bio, followers, likes, latest videos, a public email listed in the bio). People found stay readable for 30 days after the search ends. " +
             "The search runs in the background, usually for 1 to 5 minutes: poll people-search-status with the task_id to read progress and the people found so far, and use people-search-pause, people-search-resume, or people-search-cancel to pause, resume, or cancel it. Do not start the same search twice; send idempotency_key so a retry returns the first task instead of charging again. Filters depend on the platform. " +
             platformFilterList() +
@@ -1896,6 +2201,14 @@ export function createDesearchMcpServer(
                 .max(1000)
                 .optional()
                 .describe("Handles to leave out, for example people you already contacted."),
+            max_cost_usd: z
+                .number()
+                .positive()
+                .max(PEOPLE_SEARCH_MAX_BUDGET_USD)
+                .optional()
+                .describe(
+                    `Search budget in USD (more than 0, up to ${PEOPLE_SEARCH_MAX_BUDGET_USD}): the most this search may charge. Set it only when the user agreed to spend this amount. It must be at least what count reserves (count times the per-person price; a smaller budget is refused with HTTP 422, which gives the minimum). The whole budget is reserved (reserved_cost_usd) and the search goes on until it delivers count or spends the budget. Its search effort is billed where the people delivered do not cover it, up to the budget, even when it finds few people or none; the unused part is returned when the search ends. Without it, the search stops once it costs more than the people it found pay for (cost_limit), and only the people delivered are billed.`
+                ),
             idempotency_key: z
                 .string()
                 .min(1)
@@ -1937,6 +2250,15 @@ export function createDesearchMcpServer(
                 .boolean()
                 .optional()
                 .describe("Only verified or X Premium accounts. x only."),
+            active_within_days: z
+                .number()
+                .int()
+                .min(1)
+                .max(PEOPLE_ACTIVE_WITHIN_DAYS_MAX)
+                .optional()
+                .describe(
+                    `Only people who posted on X within this many days (1-${PEOPLE_ACTIVE_WITHIN_DAYS_MAX}), example: 30 for the last month. Each X person shows the newest post date the search saw as last_post_at. x only.`
+                ),
             require_contact: z
                 .boolean()
                 .optional()
@@ -1945,7 +2267,17 @@ export function createDesearchMcpServer(
                 ),
             countries: peopleKeywordList()
                 .optional()
-                .describe("Countries to prefer, example: ['US', 'GB']. x, youtube, linkedin."),
+                .describe(
+                    "Countries the people are in, example: ['US', 'GB']; a profile that shows another place, or none, is left out. x, youtube, linkedin, tiktok."
+                ),
+            min_engagement_rate: z
+                .number()
+                .min(0)
+                .max(1)
+                .optional()
+                .describe(
+                    "Minimum engagement rate, as a fraction (0.02 = 2%): average likes, comments, and shares per recent post divided by followers (each person shows it as engagement_rate). A creator whose rate is unknown does not pass. tiktok only."
+                ),
             keywords: peopleKeywordList()
                 .optional()
                 .describe("Words that should appear in their posts, videos, or bio. All platforms."),
@@ -2244,7 +2576,7 @@ export function createDesearchMcpServer(
         "Start a paid job billed to the user's Desearch balance: find companies on the web that match a plain-language description, and collect each one's public contact data. Returns a task_id at once, with the task's status and reserved_cost_usd. " +
             "Cost: without max_cost_usd, the call reserves count companies at the Company Search per-company price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the task ends you pay only for the companies it delivered (final_cost_usd; a minimum of 1 when it delivers any; a task that delivers none is free) and the rest of the reservation is returned. A company left out by min_score or require is not billed. Such a search stops once it costs more than the companies it found pay for (completion_reason cost_limit, coverage_limited: true). " +
             "Search budget: with max_cost_usd the whole budget is reserved, and the search goes on until it delivers count or spends the budget. Its search effort is billed where the companies delivered do not cover it, up to the budget, even when it finds few companies or none; the unused part is returned. Set max_cost_usd only when the user agreed to spend that amount, never on your own. " +
-            "Find more: when a search ended before count because a limit stopped it (coverage_limited, for example cost_limit), offer the user a new company-search with the same query and filters, continue_from set to its task_id, and count set to the companies still wanted, optionally with a budget the user agrees to. It leaves out every company the earlier search delivered or held for review, so it finds only new ones. " +
+            "Find more: when a search ended before count because a limit stopped it (coverage_limited, for example cost_limit), a new company-search with the same query and filters, continue_from set to its task_id, and count set to the companies still wanted finds only new ones: it leaves out every company the earlier search delivered or held for review. It is a new paid search, so start it only when the user asks for more, and with a budget only one the user agrees to. " +
             "To check only companies you name, give their websites in query, for example 'Restrict this search to Acme (acme.com.au) and Beta (beta.co.uk). Return only those.' Only those domains are then checked against the rest of the description, with no web search (the task shows them as only_domains and ends with completion_reason all_domains_processed). Companies named without their websites do not restrict the search (warning scope_not_applied). " +
             "Each company has a fit score (0-100) and why it matched, plus fully_verified and unverified_criteria (what its own pages do and do not confirm). " +
             COMPANY_DATA +
@@ -2328,7 +2660,7 @@ export function createDesearchMcpServer(
         "company-enrich",
         "Company Enrich",
         "Start a paid job billed to the user's Desearch balance: collect public contact data for companies you already know, by domain. Send 1-200 domains or URLs; each is reduced to its host without www., lowercased, and deduplicated, and the task reads every one. Returns a task_id at once, with the task's status and reserved_cost_usd. You get one company per domain with the same fields as company-search but no fit score (score is null). The task's count is the number of domains left after deduplication. " +
-            "Cost: the call reserves one company per domain sent at the Company Enrich per-company price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the task ends you pay only for the companies it delivered (final_cost_usd; a minimum of 1; a task that delivers none is free) and the rest of the reservation, including duplicate domains, is returned. " +
+            "Cost: $0.05 a company read (a site that cannot be read is free). The call reserves one company per domain sent at the Company Enrich per-company price at the time of the call (reserved_cost_usd; prices at https://desearch.ai/pricing). When the task ends you pay only for the companies it delivered (final_cost_usd; a minimum of 1; a task that delivers none is free) and the rest of the reservation, including duplicate domains, is returned. " +
             COMPANY_DATA +
             COMPANY_RUNS +
             " To find companies from a description, use company-search instead.",
@@ -2379,7 +2711,9 @@ export function createDesearchMcpServer(
             include_companies: z
                 .boolean()
                 .default(true)
-                .describe("Set false to read only the status, progress, and cost."),
+                .describe(
+                    "Set false to read only the status, progress counters, and cost: no companies, not even the ones held for review (progress.review)."
+                ),
         }),
         async (args) => {
             try {
@@ -2499,8 +2833,10 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-create",
-        "Create Monitor",
-        "Create a monitor: a search that reruns on a schedule over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches up to 10 X, TikTok, Threads, or Instagram users, subreddits, YouTube channels, or Facebook pages per source, and up to 10 TikTok or Instagram hashtags) and keeps only the new items that match. Returns the monitor (monitor_id, settings, max_run_cost_usd, next_run_at) and, when webhook_url is set, webhook_secret, which is shown only here. With run_now (the API default) the first run is queued at once and billed when it ends; set run_now false to wait for the schedule. " +
+        "Track Mentions: Create Monitor",
+        "Track mentions (the Monitors API): create a monitor, a search that reruns on a schedule over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches up to 10 X, TikTok, Threads, or Instagram users, subreddits, YouTube channels, or Facebook pages per source, and up to 10 TikTok or Instagram hashtags) and keeps only the new items that match. Use it when someone wants to track mentions of a brand, a competitor, or a topic in posts, articles, videos, and ads. Returns the monitor (monitor_id, settings, max_run_cost_usd, " +
+            MONITOR_LIMIT_VIEW +
+            ", next_run_at) and, when webhook_url is set, webhook_secret, which is shown only here. With run_now (the API default) the first run is queued at once and billed when it ends; set run_now false to wait for the schedule. " +
             MONITOR_BILLING +
             " " +
             MONITOR_HOW +
@@ -2508,7 +2844,7 @@ export function createDesearchMcpServer(
             MONITOR_TIKTOK_NOTE +
             " " +
             MONITOR_SOCIAL_NOTE +
-            " Limits: 25 monitors per account (409 too_many_monitors); 402 when the balance cannot hold one run, even with run_now false.",
+            " Limits: 25 monitors per account (409 too_many_monitors); 402 when the balance cannot hold one run, even with run_now false; 422 monthly_limit_below_run when monthly_limit_usd is below max_run_cost_usd, since such a monitor could never run.",
         strictArgs({
             query: z
                 .string()
@@ -2538,7 +2874,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-estimate",
-        "Estimate Monitor Cost",
+        "Track Mentions: Estimate Cost",
         "The most one run of a monitor with these sources, counts, and watched accounts and hashtags can cost (max_run_cost_usd, the amount held while it runs), how many runs a month its interval makes, the most a month can cost, and a breakdown in USD per source plus screening and summary. Free: it creates nothing and runs no search. A run is billed only what it used, which is usually less. Unlike monitor-create, it does not refuse 'instagram' or 'facebook' without accounts or hashtags. " +
             MONITOR_BILLING,
         strictArgs({
@@ -2562,8 +2898,10 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-list",
-        "List Monitors",
-        "Your monitors, newest first, with their settings, status (active or paused, and paused_reason: user, insufficient_credits, or webhook_failing), webhook (url, events, consecutive_failures, and last_delivery, the newest delivery with its status, as on monitor-get; never the secret), next_run_at, last_run, and totals (runs, items, spent_usd). Free. Returns { monitors, next_cursor }; next_cursor is null on the last page.",
+        "Track Mentions: List Monitors",
+        "Your monitors, newest first, with their settings, status (active or paused, and paused_reason: user, insufficient_credits, webhook_failing, or monthly_limit, which waits for the 1st, UTC, and starts again by itself), webhook (url, events, consecutive_failures, and last_delivery, the newest delivery with its status, as on monitor-get; never the secret), " +
+            MONITOR_LIMIT_VIEW +
+            ", next_run_at, last_run, and totals (runs, items, spent_usd). Free. Returns { monitors, next_cursor }; next_cursor is null on the last page.",
         strictArgs({
             status: z
                 .array(z.enum(MONITOR_STATUSES))
@@ -2592,10 +2930,12 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-get",
-        "Get Monitor",
-        "One monitor: settings, status and paused_reason, " +
+        "Track Mentions: Get Monitor",
+        "One monitor: settings, status and paused_reason (user, insufficient_credits, webhook_failing, or monthly_limit: this month's spend reached its limit, so it waits for the 1st, UTC, shown in next_run_at, and starts again by itself), " +
             MONITOR_WEBHOOK_VIEW +
-            ", max_run_cost_usd, next_run_at, last_run (run_id, status, item_count, cost_usd), and totals (runs, items, spent_usd). Free. Use webhook.last_delivery to tell whether deliveries reach the endpoint: a 'pending' delivery with an error is being retried.",
+            ", max_run_cost_usd, " +
+            MONITOR_LIMIT_VIEW +
+            ", next_run_at, last_run (run_id, status, item_count, cost_usd), and totals (runs, items, spent_usd). Free. Use webhook.last_delivery to tell whether deliveries reach the endpoint: a 'pending' delivery with an error is being retried.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
             try {
@@ -2612,8 +2952,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-update",
-        "Update Monitor",
-        "Change a monitor's settings and return it. Free. Send only what changes. status 'paused' stops scheduled runs (monitor-trigger still runs it once) and 'active' resumes them, also after a pause for credits or a failing webhook. The per-source options (web_count, x_count, x_lang, x_min_likes, x_accounts, reddit_subreddits, youtube_channels, tiktok_count, tiktok_accounts, tiktok_hashtags, threads_accounts, instagram_accounts, instagram_hashtags, facebook_pages, meta_ads_count) replace the monitor's options as a whole: send every option you want to keep, including its watched accounts and hashtags (an empty list watches none). The API checks the monitor as changed: an update that leaves 'instagram' without instagram_accounts or instagram_hashtags or 'facebook' without facebook_pages (new sources with the current options, or new options with the current sources) is a 422. A new webhook_url gets a new webhook_secret, returned only in this response; remove_webhook removes the webhook. The old values are not kept.",
+        "Track Mentions: Update Monitor",
+        "Change a monitor's settings and return it. Free. Send only what changes. status 'paused' stops scheduled runs (monitor-trigger still runs it once) and 'active' resumes them, also after a pause for credits or a failing webhook. The per-source options (web_count, x_count, x_lang, x_min_likes, x_accounts, reddit_subreddits, youtube_channels, tiktok_count, tiktok_accounts, tiktok_hashtags, threads_accounts, instagram_accounts, instagram_hashtags, facebook_pages, meta_ads_count) replace the monitor's options as a whole: send every option you want to keep, including its watched accounts and hashtags (an empty list watches none). The API checks the monitor as changed: an update that leaves 'instagram' without instagram_accounts or instagram_hashtags or 'facebook' without facebook_pages (new sources with the current options, or new options with the current sources) is a 422. A new webhook_url gets a new webhook_secret, returned only in this response; remove_webhook removes the webhook. monthly_limit_usd sets the monthly spend limit and remove_monthly_limit removes it. Raising or removing the limit starts a monitor paused at its limit (paused_reason monthly_limit) again; lowering it under this month's spend (spent_this_month_usd) pauses the monitor until the 1st (UTC); a limit below max_run_cost_usd is a 422 monthly_limit_below_run. status 'active' resumes a monitor paused at its limit only when its next run fits the limit. The old values are not kept.",
         strictArgs({
             monitor_id: monitorId,
             query: z
@@ -2631,6 +2971,12 @@ export function createDesearchMcpServer(
                 .boolean()
                 .optional()
                 .describe("true removes the webhook (sent as webhook: null). Do not combine with webhook_url."),
+            remove_monthly_limit: z
+                .boolean()
+                .optional()
+                .describe(
+                    "true removes the monthly spend limit (sent as monthly_limit_usd: null; a null monthly_limit_usd argument is treated as omitted and keeps the limit). Do not combine with monthly_limit_usd."
+                ),
         }),
         async (args) => {
             try {
@@ -2647,7 +2993,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-delete",
-        "Delete Monitor",
+        "Track Mentions: Delete Monitor",
         "Delete a monitor for good. Free. A queued run is cancelled and its hold released; its runs and items are no longer readable. This cannot be undone: to stop it for a while, use monitor-update with status 'paused' instead.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2665,8 +3011,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-trigger",
-        "Run Monitor Now",
-        "Queue one run of a monitor now, outside its schedule, and return the run (run_id, status queued). It costs one run, billed when it ends (at most the monitor's max_run_cost_usd); it works on a paused monitor too. 409 run_in_progress while a run is queued or running; 402 when the balance cannot hold the run. Poll monitor-run with the run_id.",
+        "Track Mentions: Run Now",
+        "Queue one run of a monitor now, outside its schedule, and return the run (run_id, status queued). It costs one run, billed when it ends (at most the monitor's max_run_cost_usd); it works on a paused monitor too. 409 run_in_progress while a run is queued or running; 409 monthly_limit_reached when the run could take this calendar month's spend (UTC) past the monitor's monthly_limit_usd: it does not start, nothing is charged, and the monitor waits for the 1st (UTC) unless you raise or remove the limit with monitor-update; 402 when the balance cannot hold the run. Poll monitor-run with the run_id.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
             try {
@@ -2683,7 +3029,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-runs",
-        "List Monitor Runs",
+        "Track Mentions: List Runs",
         "A monitor's runs, newest first: trigger (schedule or manual), status (queued, running, completed, failed, cancelled) and fail_reason, the window it searched, item_count, stats per source (fetched, in_window, new, passed, error, accounts_failed and hashtags_failed: watched accounts and hashtags that could not be read; the source fails only when all of them do) and how items were screened (stats.screen: ai, by an AI classifier, or keyword when it fell back), summary, reserved_usd, and cost_usd (null until billed). Free. Returns { runs, next_cursor }; next_cursor is null on the last page.",
         strictArgs({
             monitor_id: monitorId,
@@ -2705,7 +3051,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-run",
-        "Get Monitor Run",
+        "Track Mentions: Get Run",
         "One run with the items it kept, most relevant first, plus its status, stats, summary, and cost. Free. " +
             MONITOR_ITEM_FIELDS +
             " The run's stats.sources.<source>.accounts_failed and hashtags_failed list watched accounts and hashtags it could not read.",
@@ -2725,7 +3071,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-items",
-        "List Monitor Items",
+        "Track Mentions: List Items",
         "Everything a monitor kept across its runs, newest first. Free. Filter by source. Returns { items, next_cursor }; next_cursor is null on the last page. To get only what is new since your last read, keep the first item_id you saw and stop paging when you reach it. " +
             MONITOR_ITEM_FIELDS,
         strictArgs({
@@ -2758,7 +3104,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-webhook-test",
-        "Test Monitor Webhook",
+        "Track Mentions: Test Webhook",
         "Send a signed monitor.test event with one sample item to the monitor's webhook and report what the endpoint answered: { delivered (a 2xx within 10 seconds), status_code, error, duration_ms }. Free; it is not retried, does not count toward webhook_failing, and does not change webhook.last_delivery. 400 when the monitor has no webhook.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2776,7 +3122,7 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "monitor-webhook-rotate-secret",
-        "Rotate Monitor Webhook Secret",
+        "Track Mentions: Rotate Webhook Secret",
         "Replace the monitor's webhook signing secret and return the new webhook_secret, shown only here. Free. Deliveries from now on are signed with it, and the old secret no longer verifies them: update your endpoint before the next run. 400 when the monitor has no webhook.",
         strictArgs({ monitor_id: monitorId }),
         async (args) => {
@@ -2815,7 +3161,21 @@ export function createDesearchMcpServer(
         prompts: {},
         resources: {},
     });
-    server.server.setRequestHandler(ListPromptsRequestSchema, () => ({ prompts: [] }));
+    // With the agent tools on, the starters that open the Sales agent (Claude lists them in its "+" menu).
+    const prompts = agents ? AGENT_PROMPTS : [];
+    server.server.setRequestHandler(ListPromptsRequestSchema, () => ({
+        prompts: prompts.map(({ name, title, description }) => ({ name, title, description })),
+    }));
+    server.server.setRequestHandler(GetPromptRequestSchema, (request) => {
+        const prompt = prompts.find((entry) => entry.name === request.params.name);
+        if (!prompt) {
+            throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
+        }
+        return {
+            description: prompt.description,
+            messages: [{ role: "user" as const, content: { type: "text" as const, text: prompt.text } }],
+        };
+    });
     server.server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [] }));
     server.server.setRequestHandler(ListResourceTemplatesRequestSchema, () => ({
         resourceTemplates: [],
@@ -2825,6 +3185,31 @@ export function createDesearchMcpServer(
     // handler adds it after the SDK builds the tool list, and copies the same
     // value into `_meta` so clients that drop unknown top-level fields still
     // see it. Connector hosts use it to see that tool calls need OAuth.
+    if (agents) {
+        registerAgentTools(
+            (name, title, description, inputSchema, handler, annotations) =>
+                registerTool(server, apiKey, name, title, description, inputSchema, handler, undefined, annotations),
+            agents,
+            {
+                topupUrl: agentsSetup?.topupUrl ?? "https://console.desearch.ai/billing",
+                connectPageUrl: agentsSetup?.connectPageUrl ?? null,
+                importPageUrl: agentsSetup?.importPageUrl ?? "https://console.desearch.ai/agents/import",
+                contactsPageUrl: agentsSetup?.contactsPageUrl ?? "https://console.desearch.ai/contacts",
+                inboxPageUrl: agentsSetup?.inboxPageUrl ?? "https://console.desearch.ai/inbox",
+                campaignsPageUrl: agentsSetup?.campaignsPageUrl ?? "https://console.desearch.ai/agents/campaigns",
+                whatsappPageUrl: agentsSetup?.whatsappPageUrl ?? "https://console.desearch.ai/agents/accounts/whatsapp",
+                instagramPageUrl: agentsSetup?.instagramPageUrl ?? "https://console.desearch.ai/agents/accounts/instagram",
+                billingPageUrl: agentsSetup?.billingPageUrl ?? "https://console.desearch.ai/billing",
+                ownMailboxPageUrl: agentsSetup?.ownMailboxPageUrl ?? "https://console.desearch.ai/agents/settings#own-mailbox",
+                shortLink: (target, ttlSec) => createShortLink(target, ttlSec, MCP_PUBLIC_BASE_URL),
+                // agent-signals: the search-api search, on this person's key and billed as one search each.
+                webSearch: async (body) => (await api("POST", "/search", { body })).data,
+                // agent-signals' funding filing check: one Desearch web search (`/web`), billed as one.
+                webSerp: async (query) => (await api("GET", "/web", { query: { query } })).data,
+            }
+        );
+    }
+
     publishToolSecurity(server);
 
     return server;
