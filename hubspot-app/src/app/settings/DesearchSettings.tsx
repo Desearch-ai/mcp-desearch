@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Button, Flex, Input, Link, LoadingSpinner, Text, hubspot } from "@hubspot/ui-extensions";
+import { removeKeyResult, saveKeyResult } from "./keyResult.mjs";
 
 // Must start with an entry of permittedUrls.fetch in app-hsmeta.json.
 const BACKEND = "https://mcp-desearch-git-leva-t-2300-hubspot-oauth-desearch-b1971be3.vercel.app/hubspot";
@@ -44,14 +45,13 @@ const DesearchSettings = () => {
     setMessage(null);
     try {
       const response = await hubspot.fetch(`${BACKEND}/settings/key`, { method: "POST", body: { apiKey } });
-      const body = await response.json();
-      if (response.ok) {
+      const body = await response.json().catch(() => null);
+      const result = saveKeyResult(response.status, body);
+      if (result.ok) {
         setApiKey("");
-        setMessage({ variant: "success", text: "Key saved. Open a Company or Contact record to use the Desearch card." });
         await load();
-      } else {
-        setMessage({ variant: "danger", text: body?.message ?? "The key could not be saved." });
       }
+      setMessage({ variant: result.variant, text: result.text });
     } catch {
       setMessage({ variant: "danger", text: "Desearch could not be reached. Try again." });
     } finally {
@@ -63,11 +63,14 @@ const DesearchSettings = () => {
     setBusy(true);
     setMessage(null);
     try {
-      await hubspot.fetch(`${BACKEND}/settings/key`, { method: "DELETE" });
-      setMessage({ variant: "success", text: "Key removed. The Desearch card stops working until a new key is saved." });
+      const response = await hubspot.fetch(`${BACKEND}/settings/key`, { method: "DELETE" });
+      const body = await response.json().catch(() => null);
+      const result = removeKeyResult(response.status, body);
+      // Reload either way so the page shows the stored state, then report this request's outcome.
       await load();
+      setMessage({ variant: result.variant, text: result.text });
     } catch {
-      setMessage({ variant: "danger", text: "Desearch could not be reached. Try again." });
+      setMessage({ variant: "danger", text: "Desearch could not be reached. The key was not removed. Try again." });
     } finally {
       setBusy(false);
     }

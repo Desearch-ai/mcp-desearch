@@ -10,6 +10,7 @@ import {
     setHubspotKvForTests,
 } from "../build/hubspot/http.js";
 import { canonicalSignatureUri, verifyV3 } from "../build/hubspot/signature.js";
+import { removeKeyResult, saveKeyResult } from "../hubspot-app/src/app/settings/keyResult.mjs";
 
 const ISSUER = "https://mcp.example.test";
 const CLIENT_ID = "hs-client-id-test";
@@ -259,6 +260,44 @@ test("settings page: the key field is masked, Save follows typing, placeholder i
     assert.match(input, /type="password"/);
     assert.match(input, /onInput=/);
     assert.match(input, /placeholder="dsr_\.\.\."/);
+});
+
+test("settings page: Remove key reports success only when the backend removed it (Anano FAIL 12-08)", async (t) => {
+    // Failure: a 500 (storage down) must not say "Key removed".
+    const failed = removeKeyResult(500, { error: "internal_error" });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.variant, "danger");
+    assert.doesNotMatch(failed.text, /Key removed/);
+    assert.match(failed.text, /HTTP 500/);
+    assert.equal(removeKeyResult(503, { error: "storage_unavailable" }).ok, false);
+    assert.equal(removeKeyResult(401, { error: "invalid_signature" }).ok, false);
+    assert.equal(removeKeyResult(200, null).ok, false, "unreadable body");
+    assert.equal(removeKeyResult(200, { keyConfigured: true }).ok, false, "200 that still reports a key");
+    // Success: what the real backend answers.
+    const { kv } = setup(t);
+    await installed();
+    await saveKey();
+    const res = await signed("DELETE", "settings/key");
+    const body = await res.json();
+    const ok = removeKeyResult(res.status, body);
+    assert.equal(ok.ok, true);
+    assert.match(ok.text, /Key removed/);
+    assert.ok(!JSON.parse(kv.rows.get(`desearch:hubspot:portal:${PORTAL}`)).keyCiphertext);
+    // The page source routes DELETE through the helper and never hard-codes success.
+    const src = readFileSync(new URL("../hubspot-app/src/app/settings/DesearchSettings.tsx", import.meta.url), "utf8");
+    const removeFn = src.slice(src.indexOf("const remove = async"), src.indexOf("if (!status && !message)"));
+    assert.match(removeFn, /removeKeyResult\(response\.status, body\)/);
+    assert.doesNotMatch(removeFn, /variant: "success"/);
+});
+
+test("settings page: Save key reports success only on a stored key", async (t) => {
+    assert.equal(saveKeyResult(500, { error: "internal_error" }).ok, false);
+    assert.equal(saveKeyResult(400, { error: "invalid_key", message: "That API key was rejected." }).text, "That API key was rejected.");
+    assert.equal(saveKeyResult(200, {}).ok, false);
+    setup(t);
+    await installed();
+    const res = await signed("POST", "settings/key", { apiKey: CANARY_KEY });
+    assert.equal(saveKeyResult(res.status, await res.json()).ok, true);
 });
 
 test("app config: scopes, redirect and fetch URL match the backend contract", () => {
