@@ -774,7 +774,7 @@ Clients that follow the MCP authorization spec (2025-06-18) can sign in instead 
 - `GET /.well-known/oauth-authorization-server`
 - `GET /.well-known/openid-configuration` (same authorization server document)
 
-`POST /register` is dynamic client registration. `GET /authorize` is the Desearch page where the user pastes an API key. `POST /token` exchanges the authorization code and rotates refresh tokens. PKCE S256 is required. Public clients use `token_endpoint_auth_method` `none`.
+`POST /register` is dynamic client registration. `GET /authorize` is the Desearch page where the user pastes an API key. `POST /token` exchanges the authorization code and rotates refresh tokens. PKCE S256 is required. Public clients use `token_endpoint_auth_method` `none`. `POST /revoke` (RFC 7009, advertised as `revocation_endpoint`) signs a client out: send `token` (an access or refresh token), `client_id` and optionally `token_type_hint`, as `application/x-www-form-urlencoded`. Either token ends the whole sign-in, so both tokens stop working at once (`/mcp` answers 401, the refresh grant `invalid_grant`). A token of another client is left alone. The answer is an empty 200 for every token, known or not; a missing `token` or `client_id` is 400 `invalid_request`. Requests are limited per address (`OAUTH_REVOKE_RATE_LIMIT`, default 60, per `OAUTH_REVOKE_RATE_WINDOW_SEC`, default 60).
 
 Allowed callback URLs:
 

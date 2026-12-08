@@ -1,6 +1,14 @@
 import { ACCESS_TOKEN_PREFIX, REFRESH_TOKEN_PREFIX, AUTH_CODE_PREFIX } from "./crypto.js";
 import { completeConnect, connectInfo, desearchSignIn, returnConnect } from "./connect.js";
-import { exchangeToken, htmlResponse, registerClient, showAuthorize, submitAuthorize, lookupAccessApiKey } from "./flow.js";
+import {
+    exchangeToken,
+    htmlResponse,
+    lookupAccessApiKey,
+    registerClient,
+    revokeToken,
+    showAuthorize,
+    submitAuthorize,
+} from "./flow.js";
 import { authorizationServerMetadata, protectedResourceMetadata, wwwAuthenticate } from "./metadata.js";
 import { messagePage } from "./page.js";
 import { OAuthConfigError } from "./store.js";
@@ -19,6 +27,7 @@ const OAUTH_PATHS = new Set([
     "/register",
     "/authorize",
     "/token",
+    "/revoke",
     "/connect/info",
     "/connect/complete",
     "/connect/return",
@@ -39,6 +48,7 @@ const OAUTH_REWRITTEN_PATHS: Record<string, string> = {
     "/api/oauth-register": "/register",
     "/api/oauth-authorize": "/authorize",
     "/api/oauth-token": "/token",
+    "/api/oauth-revoke": "/revoke",
     "/api/oauth-connect-info": "/connect/info",
     "/api/oauth-connect-complete": "/connect/complete",
     "/api/oauth-connect-return": "/connect/return",
@@ -207,6 +217,12 @@ export async function handleOAuthHttp(request: Request): Promise<Response | null
                 return methodNotAllowed("POST");
             }
             return await exchangeToken(request);
+        }
+        if (pathname === "/revoke") {
+            if (request.method !== "POST") {
+                return methodNotAllowed("POST");
+            }
+            return await revokeToken(request);
         }
         return null;
     } catch (error) {
