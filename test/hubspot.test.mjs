@@ -314,6 +314,13 @@ test("app config: scopes, redirect and fetch URL match the backend contract", ()
     }
 });
 
+test("app copy says X posts, not recent X posts (the X search sends no date filter or Latest sort)", () => {
+    for (const file of ["app-hsmeta.json", "cards/desearch-research-hsmeta.json", "cards/DesearchResearch.tsx", "../../README.md"]) {
+        const src = readFileSync(new URL(`../hubspot-app/src/app/${file}`, import.meta.url), "utf8");
+        assert.doesNotMatch(src, /recent X/i, file);
+    }
+});
+
 test("callback: valid state exchanges the code with the exact redirect and seals tokens per portal", async (t) => {
     const { kv, fake } = setup(t);
     const { state, cookie } = await install();

@@ -1,6 +1,6 @@
 # Desearch for HubSpot
 
-A HubSpot app that adds a **Desearch research** card to Company and Contact records. One click shows the top web pages and recent X (Twitter) posts about the record, found by Desearch with your own Desearch API key.
+A HubSpot app that adds a **Desearch research** card to Company and Contact records. One click shows the top web pages and X (Twitter) posts about the record, found by Desearch with your own Desearch API key.
 
 - Read-only. The app reads the record's name, domain (companies) or first name, last name and company (contacts). It never writes to your CRM.
 - HubSpot scopes: `oauth`, `crm.objects.companies.read`, `crm.objects.contacts.read`. No other scopes.
@@ -31,7 +31,7 @@ The card is not on the record page until it is added once per object:
 Then open a Company or Contact record, open that tab and click **Run Desearch research**.
 
 - **Web**: up to 5 web pages for the company name and domain, or the contact's name and company.
-- **X**: up to 5 recent X posts for the company name or the contact's name.
+- **X**: up to 5 X posts for the company name or the contact's name.
 
 If one source fails, the card shows the other. Messages you may see:
 

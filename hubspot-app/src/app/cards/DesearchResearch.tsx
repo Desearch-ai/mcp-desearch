@@ -79,7 +79,7 @@ const DesearchResearch = ({ context }: { context: any }) => {
   return (
     <Flex direction="column" gap="small">
       <Text>
-        Find the top web pages and recent X posts about this record. Each run uses your Desearch API key (one web
+        Find the top web pages and X posts about this record. Each run uses your Desearch API key (one web
         search and one X search).
       </Text>
       <Flex direction="row" gap="small" align="center">
