@@ -59,5 +59,5 @@ support@desearch.ai
   `oauth/install`, `oauth/callback`, `settings` (GET), `settings/key` (POST, DELETE), `card` (POST), `webhooks` (POST), `sweep` (GET, `CRON_SECRET`).
 - Calls from the card, the settings page and webhooks must carry a valid `X-HubSpot-Signature-v3` (client secret, 5-minute window); others get 401. The portal id is read from the signed URL.
 - Env: `HUBSPOT_CLIENT_ID`, `HUBSPOT_CLIENT_SECRET` (from the HubSpot project's Auth tab; kept in the credential store, never in code), optional `HUBSPOT_APP_ID`, `CRON_SECRET`; plus the OAuth store settings (`OAUTH_ISSUER`, `OAUTH_STORE=redis`, `REDIS_URL`, `OAUTH_ENCRYPTION_KEY`). The redirect URL is `{OAUTH_ISSUER}/hubspot/oauth/callback` and must match `redirectUrls` in `src/app/app-hsmeta.json` exactly.
-- The project here points at the T-2300 test Preview. The production release changes the two `BACKEND` constants, `redirectUrls` and `permittedUrls.fetch` to `https://mcp.desearch.ai` in a separate release task.
+- The project here points at production, `https://mcp.desearch.ai/hubspot` (the two `BACKEND` constants, `redirectUrls` and `permittedUrls.fetch`). To test against a Preview, change all four to the Preview alias in a local copy and upload that build to a test app only.
 - Upload: `hs project upload` from this folder, signed in to the Desearch developer account.

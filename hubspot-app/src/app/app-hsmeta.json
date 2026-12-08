@@ -9,13 +9,13 @@
     "isUserLevel": false,
     "auth": {
       "type": "oauth",
-      "redirectUrls": ["https://mcp-desearch-git-leva-t-2300-hubspot-oauth-desearch-b1971be3.vercel.app/hubspot/oauth/callback"],
+      "redirectUrls": ["https://mcp.desearch.ai/hubspot/oauth/callback"],
       "requiredScopes": ["oauth", "crm.objects.companies.read", "crm.objects.contacts.read"],
       "optionalScopes": [],
       "conditionallyRequiredScopes": []
     },
     "permittedUrls": {
-      "fetch": ["https://mcp-desearch-git-leva-t-2300-hubspot-oauth-desearch-b1971be3.vercel.app/hubspot/"],
+      "fetch": ["https://mcp.desearch.ai/hubspot/"],
       "iframe": [],
       "img": []
     },

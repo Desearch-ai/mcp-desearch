@@ -306,11 +306,11 @@ test("app config: scopes, redirect and fetch URL match the backend contract", ()
     assert.deepEqual(app.config.auth.requiredScopes, [...HUBSPOT_SCOPES]);
     assert.deepEqual(app.config.auth.optionalScopes, []);
     assert.deepEqual(app.config.auth.conditionallyRequiredScopes ?? [], []);
-    for (const url of app.config.auth.redirectUrls) {
-        assert.match(url, /^https:\/\/[^/]+\/hubspot\/oauth\/callback$/);
-    }
-    for (const url of app.config.permittedUrls.fetch) {
-        assert.match(url, /^https:\/\/[^/]+\/hubspot\/$/);
+    assert.deepEqual(app.config.auth.redirectUrls, ["https://mcp.desearch.ai/hubspot/oauth/callback"]);
+    assert.deepEqual(app.config.permittedUrls.fetch, ["https://mcp.desearch.ai/hubspot/"]);
+    for (const file of ["cards/DesearchResearch.tsx", "settings/DesearchSettings.tsx"]) {
+        const src = readFileSync(new URL(`../hubspot-app/src/app/${file}`, import.meta.url), "utf8");
+        assert.match(src, /const BACKEND = "https:\/\/mcp\.desearch\.ai\/hubspot";/, file);
     }
 });
 

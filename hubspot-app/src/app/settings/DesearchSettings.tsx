@@ -3,7 +3,7 @@ import { Alert, Button, Flex, Input, Link, LoadingSpinner, Text, hubspot } from 
 import { removeKeyResult, saveKeyResult } from "./keyResult.mjs";
 
 // Must start with an entry of permittedUrls.fetch in app-hsmeta.json.
-const BACKEND = "https://mcp-desearch-git-leva-t-2300-hubspot-oauth-desearch-b1971be3.vercel.app/hubspot";
+const BACKEND = "https://mcp.desearch.ai/hubspot";
 
 interface Status {
   installed: boolean;
