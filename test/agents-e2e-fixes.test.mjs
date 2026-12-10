@@ -83,9 +83,9 @@ const READINESS = {
 
 test("A1: list prices of the searches, as the Console pricing table bills them", () => {
     const of = (tool) => SEARCH_PRICES.find((entry) => entry.tools.includes(tool));
-    assert.equal(of("x-search").price, "$0.19 per 1,000 posts");
+    assert.equal(of("x-search").price, "$0.15 per 1,000 posts");
     assert.equal(of("x-post-replies"), of("x-search"));
-    assert.equal(of("x-search").per_call_usd, 0.0038);
+    assert.equal(of("x-search").per_call_usd, 0.003);
     assert.equal(of("x-user-posts").price, "$0.15 per 1,000 timeline posts or unique retweeters");
     assert.equal(of("x-user-posts").per_call_usd, 0.009);
     assert.equal(of("x-post-retweeters").per_call, "$0.009/60 posts, $0.003/20 users");
@@ -116,13 +116,13 @@ test("A1: the state the playbook reads has a price for every paid search and the
 test("A1: the X, search-api and company-enrich tools say their price in their description", async () => {
     await withServer(fakeAgents().client, async (client) => {
         const tools = Object.fromEntries((await client.listTools()).tools.map((tool) => [tool.name, tool.description]));
-        for (const name of ["x-search", "x-posts-by-user", "x-user-replies", "x-post-replies"]) {
-            assert.match(tools[name], /\$0\.19 per 1,000 posts/, name);
-        }
-        for (const name of ["x-user-posts", "x-post-by-id", "x-posts-by-urls"]) {
-            assert.match(tools[name], /\$0\.15 per 1,000 posts returned/, name);
+        for (const name of ["x-search", "x-posts-by-user", "x-user-replies", "x-post-replies",
+                            "x-user-posts", "x-post-by-id", "x-posts-by-urls"]) {
+            assert.match(tools[name], /\$0\.15 per 1,000 posts/, name);
         }
         assert.match(tools["x-post-retweeters"], /\$0\.15 per 1,000 unique users returned/);
+        assert.match(tools["x-trends"], /\$0\.15 per 1,000 trends/);
+        assert.match(tools["x-trends"], /30 trends \(\$0\.0045\)/);
         assert.match(tools["search-api"], /\$0\.30 per 1,000 results, 10 to 20 billed a call/);
         assert.match(tools["company-enrich"], /\$0\.05 a company read/);
     });
