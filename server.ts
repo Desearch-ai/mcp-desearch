@@ -13,7 +13,7 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
-import { priceUsd } from "./search-prices.js";
+import { priceUsd, X_RETURNED_POST_RATE, X_RETURNED_USER_RATE, X_SEARCH_POST_RATE } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
 import { createShortLink } from "./oauth/short-link.js";
 import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
@@ -376,8 +376,8 @@ const MONITOR_WEBHOOK_TEST: ToolAnnotations = {
     openWorldHint: true,
 };
 
-/** What every X read tool costs, at the list price (search-prices.ts). */
-const X_PRICE = " Cost: $0.15 per 1,000 posts returned, from the Desearch balance: up to $0.003 for 20 posts.";
+const xPostLookupPrice = ` Cost: ${X_RETURNED_POST_RATE}, from the Desearch balance.`;
+const xSearchPrice = ` Cost: ${X_SEARCH_POST_RATE}, from the Desearch balance.`;
 
 const optionalPostCount = z
     .number()
@@ -1392,7 +1392,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-search",
         "X Search",
-        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement; sort picks Top (default) or Latest. The API reads X in pages of up to 20 posts and returns every post on the pages it read; when there are more, the result also gives next_cursor: call again with cursor for the next page. Cost: $0.15 per 1,000 posts returned (at least 10 a search, an empty one included), from the Desearch balance: up to $0.003 a page of 20, $0.015 for count 100.",
+        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement. Choose Top (default) or Latest. The API reads pages of up to 20 posts. When more posts may be available, pass next_cursor as cursor for the next page." + xSearchPrice + " A successful search bills at least 10 posts, including an empty result. A 20-post page costs $0.0038, and count 100 costs at most $0.019.",
         {
             query: z
                 .string()
@@ -1577,7 +1577,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-urls",
         "Get X Posts by URLs",
-        "Fetch full X (Twitter) posts for a list of post URLs.",
+        "Fetch full X (Twitter) posts for a list of post URLs." + xPostLookupPrice + " Each unique post returned is billed once, with no minimum.",
         {
             urls: z
                 .array(z.string())
@@ -1598,7 +1598,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-by-id",
         "Get X Post by ID",
-        "Fetch a single X (Twitter) post by its ID.",
+        "Fetch a single X (Twitter) post by its ID." + xPostLookupPrice,
         {
             id: z.string().describe("The unique ID of the post, example: '1234567890'"),
         },
@@ -1616,7 +1616,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-user",
         "Search X Posts by User",
-        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + xSearchPrice + " A successful search bills at least 10 posts, including an empty result.",
         {
             user: z.string().describe("User to search for, example: 'elonmusk'"),
             query: z.string().optional().describe("Advanced search query to filter this user's posts."),
@@ -1646,7 +1646,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-retweeters",
         "List X Post Retweeters",
-        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users." + X_PRICE,
+        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users." + ` Cost: ${X_RETURNED_USER_RATE}, from the Desearch balance. An empty page is free.`,
         {
             id: z.string().describe("The ID of the post to get retweeters for."),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
@@ -1666,7 +1666,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-posts",
         "Get X User Timeline",
-        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts." + X_PRICE,
+        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts." + xPostLookupPrice + " A nonempty page bills at least 10 posts, with at most 60 posts per page. An empty page is free.",
         {
             username: z.string().describe("Username to fetch posts for, example: 'elonmusk'"),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
@@ -1686,7 +1686,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-replies",
         "Get X User Replies",
-        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + xSearchPrice + " A nonempty page bills at least 10 posts unless count is smaller. An empty page is free.",
         {
             user: z.string().describe("Username of the user to search for, example: 'elonmusk'"),
             count: optionalPostCount,
@@ -1708,7 +1708,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-replies",
         "Get X Post Replies",
-        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + xSearchPrice + " A nonempty page bills at least 10 posts unless count is smaller. An empty page is free.",
         {
             post_id: z.string().describe("The ID of the post to fetch replies for."),
             count: optionalPostCount,

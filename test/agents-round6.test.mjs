@@ -68,7 +68,7 @@ test("50: the choices come in a fixed order: Companies first and recommended for
     assert.equal(lines[0], "**How should I find them?**");
     assert.match(lines[1], /^1\. \*\*A lead agent on Companies \(recommended: businesses like these show it on their own website\):\*\* finds companies of a kind, .*; \$0\.09 a person, at most \$0\.45 for a run of 5\.$/);
     assert.match(lines[2], /^2\. \*\*A lead agent on LinkedIn:\*\*/);
-    assert.match(lines[3], /^3\. \*\*The competitor's crowd on X:\*\* .*\(up to \$0\.018 for 6 searches\)\.$/);
+    assert.match(lines[3], /^3\. \*\*The competitor's crowd on X:\*\* .*\(up to \$0\.0228 for 6 searches\)\.$/);
     assert.equal(crowd.includes("A lead agent on X"), false);
     assert.equal(crowd.split("(recommended").length, 2, "one recommended choice");
     // social-listening: Companies first, then the post searches.
