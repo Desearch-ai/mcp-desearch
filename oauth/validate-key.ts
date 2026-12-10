@@ -4,14 +4,22 @@ export interface KeyCheckOk {
 
 export interface KeyCheckFail {
     ok: false;
+    reason: "rejected" | "unavailable";
     message: string;
 }
 
 export type KeyCheck = KeyCheckOk | KeyCheckFail;
 
-const INVALID_MESSAGE =
-    "That API key was rejected. Copy the full key from the Desearch console and try again.";
-const UNAVAILABLE_MESSAGE = "Could not verify the API key. Try again in a moment.";
+const REJECTED: KeyCheckFail = {
+    ok: false,
+    reason: "rejected",
+    message: "That API key was rejected. Use an account-wide key from the Desearch console.",
+};
+const UNAVAILABLE: KeyCheckFail = {
+    ok: false,
+    reason: "unavailable",
+    message: "Could not verify the API key. Try again in a moment.",
+};
 
 let checkerOverride: ((apiKey: string) => Promise<KeyCheck>) | null = null;
 
@@ -23,13 +31,8 @@ export function setApiKeyCheckerForTests(checker: ((apiKey: string) => Promise<K
 }
 
 /**
- * Confirm the key with Desearch before an authorization code is issued.
- * `GET /twitter/trends?woeid=1&count=1` asks for fewer trends than the route
- * allows, so a real key is authenticated and then rejected as invalid input
- * (HTTP 422) instead of running a full trends query. Only 422 counts as valid.
- * Invalid keys return 401 or 403. Any other status, including 2xx, is an error:
- * the trends route may have changed, and treating success as "valid" would
- * accept a key the check never authenticated.
+ * Pasted-key setup creates a durable OAuth or HubSpot credential. Require a
+ * fresh account-wide decision from the Public API's unbilled key authority.
  */
 export async function validateDesearchApiKey(
     apiKey: string,
@@ -37,36 +40,35 @@ export async function validateDesearchApiKey(
 ): Promise<KeyCheck> {
     const trimmed = apiKey.trim();
     if (!trimmed || /\s/.test(trimmed) || trimmed.length > 200) {
-        return { ok: false, message: INVALID_MESSAGE };
+        return REJECTED;
     }
 
-    const base = (process.env.DESEARCH_API_BASE ?? "https://api.desearch.ai").replace(/\/+$/, "");
-    const url = new URL("/twitter/trends", base);
-    url.searchParams.set("woeid", "1");
-    url.searchParams.set("count", "1");
-
+    const base = (process.env.DESEARCH_API_BASE?.trim() || "https://api.desearch.ai").replace(/\/+$/, "");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
-        const response = await fetchImpl(url, {
+        const response = await fetchImpl(`${base}/desearch/auth/key-scope`, {
             method: "GET",
             headers: {
                 Authorization: trimmed,
                 Accept: "application/json",
             },
+            cache: "no-store",
+            redirect: "error",
             signal: controller.signal,
         });
-        await response.arrayBuffer().catch(() => undefined);
-        if (response.status === 401 || response.status === 403) {
-            return { ok: false, message: INVALID_MESSAGE };
+        if (response.status !== 200) {
+            await response.arrayBuffer().catch(() => undefined);
+            if (response.status === 401 || response.status === 403) return REJECTED;
+            console.warn(`Desearch API key check returned unexpected HTTP ${response.status}`);
+            return UNAVAILABLE;
         }
-        if (response.status === 422) {
-            return { ok: true };
-        }
-        console.warn(`Desearch API key check returned unexpected HTTP ${response.status}`);
-        return { ok: false, message: UNAVAILABLE_MESSAGE };
+        const identity: { key_scope?: unknown } | null = await response.json();
+        if (identity?.key_scope === "account_wide") return { ok: true };
+        if (identity?.key_scope === "isolated") return REJECTED;
+        return UNAVAILABLE;
     } catch {
-        return { ok: false, message: UNAVAILABLE_MESSAGE };
+        return UNAVAILABLE;
     } finally {
         clearTimeout(timer);
     }

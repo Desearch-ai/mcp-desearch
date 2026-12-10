@@ -33,7 +33,7 @@ export interface ApiResponse {
 export interface ApiRequestOptions {
     query?: Record<string, QueryValue>;
     body?: Record<string, unknown>;
-    headers?: Record<string, string>;
+    idempotencyKey?: string;
 }
 
 export type DesearchApi = (
@@ -78,7 +78,10 @@ export function withQuery(path: string, params: Record<string, QueryValue>): str
 
 export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API_BASE_URL): DesearchApi {
     return async (method, path, options = {}) => {
-        const headers: Record<string, string> = { Authorization: apiKey, ...options.headers };
+        const headers: Record<string, string> = { Authorization: apiKey };
+        if (options.idempotencyKey) {
+            headers["Idempotency-Key"] = options.idempotencyKey;
+        }
         if (options.body) {
             headers["Content-Type"] = "application/json";
         }

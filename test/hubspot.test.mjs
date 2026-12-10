@@ -73,7 +73,8 @@ function makeFake() {
         crmProps: { name: "Acme Robotics", domain: "acme.example" },
         webStatus: 200,
         xStatus: 200,
-        keyCheckStatus: 422,
+        keyCheckStatus: 200,
+        keyScope: "account_wide",
     };
     fake.fetch = async (input, init = {}) => {
         const url = new URL(String(input));
@@ -108,8 +109,8 @@ function makeFake() {
         if (url.pathname.startsWith("/crm/v3/objects/")) {
             return reply(fake.crmStatus, fake.crmStatus === 200 ? { id: "1", properties: fake.crmProps } : { status: "error" });
         }
-        if (url.pathname === "/twitter/trends") {
-            return reply(fake.keyCheckStatus, { detail: "x" });
+        if (url.pathname === "/desearch/auth/key-scope") {
+            return reply(fake.keyCheckStatus, { key_scope: fake.keyScope });
         }
         if (url.pathname === "/web") {
             return reply(
@@ -480,12 +481,18 @@ test("settings key: checked, sealed per portal, never returned; rejected key not
     fake.keyCheckStatus = 500;
     assert.equal((await signed("POST", "settings/key", { apiKey: CANARY_KEY })).status, 503);
     assert.ok(!JSON.parse(kv.rows.get(`desearch:hubspot:portal:${PORTAL}`)).keyCiphertext);
-    fake.keyCheckStatus = 422;
+    fake.keyCheckStatus = 200;
+    fake.keyScope = "isolated";
+    const isolated = await signed("POST", "settings/key", { apiKey: CANARY_KEY });
+    assert.equal(isolated.status, 400);
+    assert.equal((await isolated.json()).error, "invalid_key");
+    assert.ok(!JSON.parse(kv.rows.get(`desearch:hubspot:portal:${PORTAL}`)).keyCiphertext);
+    fake.keyScope = "account_wide";
     const saved = await signed("POST", "settings/key", { apiKey: CANARY_KEY });
     assert.equal(saved.status, 200);
     const savedText = await saved.text();
     assert.ok(!savedText.includes(CANARY_KEY));
-    const check = fake.calls.filter((c) => c.url.includes("/twitter/trends")).at(-1);
+    const check = fake.calls.filter((c) => c.url.includes("/desearch/auth/key-scope")).at(-1);
     assert.equal(check.auth, CANARY_KEY);
     assert.ok(JSON.parse(kv.rows.get(`desearch:hubspot:portal:${PORTAL}`)).keyCiphertext);
     assert.ok(!kv.dump().includes(CANARY_KEY), "key sealed at rest");

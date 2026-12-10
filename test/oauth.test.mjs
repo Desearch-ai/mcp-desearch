@@ -621,57 +621,49 @@ test("an invalid API key does not issue a code or echo the key", async () => {
     });
 });
 
-test("key validation accepts only HTTP 422", async () => {
+test("pasted-key validation requires an explicit account-wide decision and never falls back", async () => {
     const previous = process.env.DESEARCH_API_BASE;
-    process.env.DESEARCH_API_BASE = "https://api.desearch.ai";
+    process.env.DESEARCH_API_BASE = "https://api.example.test";
     const warnings = [];
     const originalWarn = console.warn;
-    console.warn = (message) => {
-        warnings.push(String(message));
-    };
+    console.warn = (message) => warnings.push(String(message));
     try {
         const calls = [];
-        const statuses = new Map([
-            ["dt_ok", 422],
-            ["dt_nope", 401],
-            ["fake-forbid", 403],
-            ["dt_paid", 402],
-            ["dt_http200", 200],
-            ["dt_down", 500],
-            ["dt_limit", 429],
+        const replies = new Map([
+            ["synthetic-account", [200, { key_scope: "account_wide" }]],
+            ["synthetic-owner-a", [200, { key_scope: "isolated" }]],
+            ["synthetic-owner-b", [403, { detail: "forbidden" }]],
+            ["synthetic-revoked", [401, {}]],
+            ["synthetic-unknown-scope", [200, { key_scope: "future" }]],
+            ["synthetic-missing-scope", [200, { ok: true }]],
+            ["synthetic-legacy", [422, {}]],
+            ["synthetic-missing-endpoint", [404, {}]],
+            ["synthetic-down", [503, {}]],
+            ["synthetic-redirect", [302, {}]],
         ]);
         const fakeFetch = async (url, init) => {
             const authorization = init.headers.Authorization;
             calls.push({ url: String(url), authorization });
-            const status = statuses.get(authorization);
-            return new Response(JSON.stringify({ echo: authorization }), { status });
+            assert.equal(init.redirect, "error");
+            assert.equal(init.cache, "no-store");
+            const [status, body] = replies.get(authorization);
+            return new Response(JSON.stringify({ ...body, echo: authorization }), { status });
         };
-        assert.equal((await validateDesearchApiKey("dt_ok", fakeFetch)).ok, true);
-        const rejected = await validateDesearchApiKey("dt_nope", fakeFetch);
-        assert.equal(rejected.ok, false);
-        assert.match(rejected.message, /rejected/);
-        const forbidden = await validateDesearchApiKey("fake-forbid", fakeFetch);
-        assert.equal(forbidden.ok, false);
-        assert.match(forbidden.message, /rejected/);
-        for (const key of ["dt_paid", "dt_http200", "dt_down", "dt_limit"]) {
+
+        assert.deepEqual(await validateDesearchApiKey("synthetic-account", fakeFetch), { ok: true });
+        for (const key of [...replies.keys()].slice(1)) {
             const result = await validateDesearchApiKey(key, fakeFetch);
             assert.equal(result.ok, false, key);
-            assert.match(result.message, /Could not verify/);
+            const rejected = ["synthetic-owner-a", "synthetic-owner-b", "synthetic-revoked"].includes(key);
+            assert.equal(result.reason, rejected ? "rejected" : "unavailable");
             assert.equal(result.message.includes(key), false);
         }
-        assert.equal(calls.length, 7);
-        assert.match(calls[0].url, /\/twitter\/trends\?woeid=1&count=1$/);
-        assert.equal(calls[0].authorization, "dt_ok");
-        assert.equal(warnings.length, 4);
-        const logged = warnings.join("\n");
-        assert.match(logged, /HTTP 402/);
-        assert.match(logged, /HTTP 200/);
-        assert.match(logged, /HTTP 500/);
-        assert.match(logged, /HTTP 429/);
-        for (const key of statuses.keys()) {
-            assert.equal(logged.includes(key), false, key);
-        }
-        assert.equal(logged.includes("echo"), false);
+        assert.deepEqual(calls, [...replies.keys()].map((authorization) => ({
+            url: "https://api.example.test/desearch/auth/key-scope",
+            authorization,
+        })));
+        assert.deepEqual(warnings, [422, 404, 503, 302].map((status) =>
+            `Desearch API key check returned unexpected HTTP ${status}`));
     } finally {
         console.warn = originalWarn;
         restoreEnv("DESEARCH_API_BASE", previous);

@@ -116,7 +116,7 @@ export function companyClientFor(call: DesearchApi): CompanyClient {
     const start = (path: string, body: Record<string, unknown>, idempotencyKey?: string) =>
         call("POST", path, {
             body,
-            headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+            idempotencyKey,
         });
 
     return {

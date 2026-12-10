@@ -174,7 +174,7 @@ export function peopleClientFor(call: DesearchApi): PeopleClient {
         async startSearch(platform, body, idempotencyKey) {
             const { status, data } = await call("POST", `/desearch/people/search/${platform}`, {
                 body,
-                headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+                idempotencyKey,
             });
             return { status, data };
         },

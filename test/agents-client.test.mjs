@@ -4,7 +4,6 @@ import {
     AgentsError,
     agentsConfig,
     createAgentsClient,
-    resetAgentsLinkCacheForTests,
 } from "../build/agents-client.js";
 
 const CONFIG = {
@@ -74,14 +73,15 @@ test("agent tools are off unless both service URLs are set, and both must be htt
     assert.equal(agentsConfig(withPage).ownMailboxPageUrl, "https://console.desearch.ai/agents/settings#own-mailbox");
 });
 
-test("the person's Desearch key is exchanged once and the service key is used after that", async () => {
-    resetAgentsLinkCacheForTests();
+test("one operation checks Console once and uses its service key for follow-up calls", async () => {
     const { calls, fetchImpl } = fakeServices();
     const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
 
-    assert.equal(await client.workspaceId(), "ws-1");
-    assert.deepEqual(await client.get("/onboarding/readiness", { workspace_id: "ws-1", skip: undefined }), { ok: true });
-    await client.post("/contacts/bulk", { workspace_id: "ws-1" }, "save-list-1");
+    await client.withOperation(async () => {
+        assert.equal(await client.workspaceId(), "ws-1");
+        assert.deepEqual(await client.get("/onboarding/readiness", { workspace_id: "ws-1", skip: undefined }), { ok: true });
+        await client.post("/contacts/bulk", { workspace_id: "ws-1" }, "save-list-1");
+    });
 
     assert.equal(calls.length, 3);
     assert.equal(calls[0].url, CONFIG.linkUrl);
@@ -99,17 +99,13 @@ test("the person's Desearch key is exchanged once and the service key is used af
     }
     assert.equal(calls.slice(1).some((call) => JSON.stringify(call).includes(DESEARCH_KEY)), false);
 
-    // Another client for the same person reuses the exchange.
-    const again = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
-    await again.get("/connected-accounts");
-    assert.equal(calls.filter((call) => call.url === CONFIG.linkUrl).length, 1);
-    // Another person gets their own.
-    await createAgentsClient("dsr_someone_else", CONFIG, fetchImpl).get("/connected-accounts");
-    assert.equal(calls.filter((call) => call.url === CONFIG.linkUrl).length, 2);
+    await Promise.all([client.withOperation(() => client.get("/agents")), client.withOperation(() => client.get("/contacts"))]);
+    assert.equal(calls.filter((call) => call.url === CONFIG.linkUrl).length, 3);
+    assert.equal(calls.find((call) => call.url.endsWith("/agents")).headers.Authorization, "Bearer engine-key-2");
+    assert.equal(calls.find((call) => call.url.endsWith("/contacts")).headers.Authorization, "Bearer engine-key-3");
 });
 
 test("every POST carries an idempotency key even when none is given", async () => {
-    resetAgentsLinkCacheForTests();
     const { calls, fetchImpl } = fakeServices();
     const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
     await client.post("/a", {});
@@ -121,7 +117,6 @@ test("every POST carries an idempotency key even when none is given", async () =
 });
 
 test("a service key that stopped working is replaced once and the call repeated", async () => {
-    resetAgentsLinkCacheForTests();
     const { calls, fetchImpl } = fakeServices({
         engine: [{ status: 401, body: { error: { code: "unauthorized", message: "Invalid key" } } }],
     });
@@ -135,7 +130,6 @@ test("a service key that stopped working is replaced once and the call repeated"
     );
 
     // Still refused after the new key: the person hears about it, with no third try.
-    resetAgentsLinkCacheForTests();
     const stuck = fakeServices({
         engine: [
             { status: 401, body: { error: { code: "unauthorized", message: "Invalid key" } } },
@@ -151,7 +145,6 @@ test("a service key that stopped working is replaced once and the call repeated"
 });
 
 test("an empty balance gives the top-up link; a server error gives no upstream text", async () => {
-    resetAgentsLinkCacheForTests();
     const { fetchImpl } = fakeServices({
         engine: [
             { status: 402, body: { error: { code: "insufficient_balance", message: "upstream words", details: { blockers: [] } } } },
@@ -194,7 +187,6 @@ test("link refusals are told in plain words and nothing is cached", async () => 
         [{ status: 200, body: { linked: true } }, "unavailable", /not available right now/],
         [new TypeError("network down"), "unavailable", /not available right now/],
     ]) {
-        resetAgentsLinkCacheForTests();
         const { calls, fetchImpl } = fakeServices({ link: [answer] });
         const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
         await assert.rejects(client.get("/x"), (error) => {
@@ -210,7 +202,6 @@ test("link refusals are told in plain words and nothing is cached", async () => 
 });
 
 test("a delete goes out as DELETE, with a key of its own and no body", async () => {
-    resetAgentsLinkCacheForTests();
     const { calls, fetchImpl } = fakeServices();
     const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
     await client.delete("/campaigns/camp-4", { workspace_id: "ws-1" });
@@ -224,7 +215,6 @@ test("a delete goes out as DELETE, with a key of its own and no body", async () 
 });
 
 test("a put goes out as PUT, with a JSON body and a key", async () => {
-    resetAgentsLinkCacheForTests();
     const { calls, fetchImpl } = fakeServices();
     const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
     await client.put("/digest", { workspace_id: "ws-1", enabled: true }, "digest-1");
@@ -237,7 +227,6 @@ test("a put goes out as PUT, with a JSON body and a key", async () => {
 });
 
 test("R4-32: a page at an offset is asked for with the service's own cursor, which is all it reads", async () => {
-    resetAgentsLinkCacheForTests();
     const { offsetCursor } = await import("../build/agents-client.js");
     assert.equal(offsetCursor(250), Buffer.from('{"offset":250}').toString("base64"));
     const { calls, fetchImpl } = fakeServices({ engine: [{ status: 200, body: { data: [{ id: "c-251" }], meta: { total: 277 } } }, { status: 200, body: { data: [], meta: {} } }] });
@@ -249,4 +238,36 @@ test("R4-32: a page at an offset is asked for with the service's own cursor, whi
     // The first page needs no cursor.
     await client.page("/contacts", { workspace_id: "ws-1", limit: 50, offset: 0 });
     assert.equal(new URL(calls.filter((call) => call.url.startsWith(CONFIG.apiBase)).at(-1).url).searchParams.get("cursor"), null);
+});
+
+test("revocation refuses a new operation while an accepted operation keeps its own exchange", async () => {
+    const { calls, fetchImpl } = fakeServices({
+        link: [
+            { status: 200, body: { workspace_id: "ws-a", api_key: "engine-accepted-operation" } },
+            { status: 401, body: { error: "unauthorized" } },
+        ],
+    });
+    const client = createAgentsClient(DESEARCH_KEY, CONFIG, fetchImpl);
+    let accept;
+    const accepted = new Promise((resolve) => { accept = resolve; });
+    let proceed;
+    const hold = new Promise((resolve) => { proceed = resolve; });
+    const running = client.withOperation(async () => {
+        await client.workspaceId();
+        accept();
+        await hold;
+        return client.get("/contacts");
+    });
+    try {
+        await accepted;
+        await assert.rejects(client.withOperation(() => client.get("/agents")), { status: 401 });
+    } finally {
+        proceed();
+    }
+    assert.deepEqual(await running, { ok: true });
+    assert.deepEqual(calls.map(({ url, headers }) => [url, headers.Authorization]), [
+        [CONFIG.linkUrl, `Bearer ${DESEARCH_KEY}`],
+        [CONFIG.linkUrl, `Bearer ${DESEARCH_KEY}`],
+        [`${CONFIG.apiBase}/contacts`, "Bearer engine-accepted-operation"],
+    ]);
 });
