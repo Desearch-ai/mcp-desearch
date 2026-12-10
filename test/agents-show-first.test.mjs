@@ -3,7 +3,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AgentsError } from "../build/agents-client.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { data, allParts } from "./result-data.mjs";
 
 // Chat option B, "show first" (12-02): one question at most (the place), one confirm with the price, a one-off

@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { connectSteps, describeAccount, readReach, recommend } from "../build/agent-channels.js";
 import { AgentsError } from "../build/agents-client.js";
 import { registerAgentTools } from "../build/agents-tools.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { data } from "./result-data.mjs";
 
 // Before any campaign the Sales agent asks which channel to write from,
