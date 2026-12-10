@@ -228,21 +228,28 @@ test("task status exposes settlement separately from repeated free polls", async
                 settlement: { state: "settled", reserved_cost_usd: 0.15, final_cost_usd: 0.05, refunded_usd: 0.10, settled_at: time },
                 nested: true,
             },
+            {
+                product: "companies", tool: "company-search-status", args: { include_companies: false },
+                task: { search_type: "company", status: "completed", final_cost_usd: 0, settled_at: time },
+                settlement: { state: "settled", reserved_cost_usd: null, final_cost_usd: 0, refunded_usd: null, settled_at: time },
+                nested: true,
+            },
         ];
 
         for (const { product, tool, args, task, settlement, nested } of cases) {
             const path = `/desearch/${product}/tasks/${taskId}`;
-            const body = { task_id: taskId, ...task, ...(nested ? { settlement } : {}) };
+            const expectedSettlement = { task_id: taskId, ...settlement };
+            const body = { task_id: taskId, ...task, ...(nested ? { settlement: expectedSettlement } : {}) };
             for (let poll = 0; poll < 2; poll += 1) {
                 mock.reply(path, 200, body);
                 const result = await client.callTool({ name: tool, arguments: { task_id: taskId, ...args } });
                 assert.equal(result.isError, undefined);
-                const legacy = JSON.parse(result.content[0].text);
-                assert.equal(legacy.task_id, taskId);
-                assert.equal(legacy.reserved_cost_usd, task.reserved_cost_usd);
-                assert.equal(legacy.final_cost_usd, task.final_cost_usd ?? undefined);
-                assert.equal(legacy.settlement, undefined);
-                assert.deepEqual(result.structuredContent, { ...legacy, settlement });
+                const presented = JSON.parse(result.content[0].text);
+                assert.equal(presented.task_id, taskId);
+                assert.equal(presented.reserved_cost_usd, task.reserved_cost_usd);
+                assert.equal(presented.final_cost_usd, task.final_cost_usd ?? undefined);
+                assert.deepEqual(presented.settlement, expectedSettlement);
+                assert.deepEqual(result.structuredContent, presented);
                 assert.equal(result._meta?.cost_usd, undefined);
                 assert.equal(result.content.length, 1);
             }

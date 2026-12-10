@@ -266,11 +266,14 @@ export function stringOf(value: unknown): string | undefined {
 export function taskSettlement(rawTask: unknown): Record<string, unknown> | undefined {
     const task = objectOf(rawTask);
     // Older API versions send only flat billing fields. Both shapes identify a recorded zero as settled.
-    const billing = isPlainObject(task.settlement) ? task.settlement : task;
-    const reserved = numberOf(billing.reserved_cost_usd);
-    if (reserved === undefined) return undefined;
+    const settlement = isPlainObject(task.settlement) ? task.settlement : undefined;
+    const billing = settlement ?? task;
+    const taskId = stringOf(task.task_id);
+    const reserved = numberOf(billing.reserved_cost_usd) ?? null;
     const final = numberOf(billing.final_cost_usd) ?? null;
+    if (!taskId || (!settlement && reserved === null && final === null)) return undefined;
     return {
+        task_id: taskId,
         state: final === null ? "pending" : "settled",
         reserved_cost_usd: reserved,
         final_cost_usd: final,
