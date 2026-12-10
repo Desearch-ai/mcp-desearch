@@ -4,7 +4,8 @@ import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import Desearch from "desearch-js";
-import { NO_LINKS_MESSAGE, createDesearchMcpServer, presentSearchBody } from "../build/server.js";
+import { NO_LINKS_MESSAGE, presentSearchBody } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 const WEB_LINKS_BODY = {
     search_results: [

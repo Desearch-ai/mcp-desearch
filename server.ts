@@ -13,6 +13,7 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
+import { verifyRetentionPolicy, type VerifyRetentionPolicy } from "./retention-policy.js";
 import { priceUsd } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
 import { createShortLink } from "./oauth/short-link.js";
@@ -1198,7 +1199,8 @@ function fail(label: string, error: unknown): ToolResult {
     };
 }
 
-function registerTool(
+function registerGuardedTool(
+    verifyPolicy: VerifyRetentionPolicy,
     server: McpServer,
     apiKey: string,
     name: string,
@@ -1230,6 +1232,18 @@ function registerTool(
                     "Desearch API key required. Send it in the Authorization: Bearer <key> header or the x-api-key header."
                 )
             );
+        }
+        const policy = await verifyPolicy(apiKey);
+        if (policy.kind === "invalid") {
+            return fail("Desearch", "HTTP 401: Credential rejected");
+        }
+        if (policy.kind === "unavailable") {
+            return fail("Desearch", "HTTP 503: Credential authority unavailable");
+        }
+        if (policy.kind === "zero-retention" && name !== "balance" && !(
+            name === "search-api" && policy.indexSearch && (args.summary === undefined || args.summary === false)
+        )) {
+            return fail("Desearch", "HTTP 403: This tool is unavailable for zero-retention keys (error_code: zero_retention_route_unavailable)");
         }
         const { result, cost } = await withCostMeter(() => handler(args));
         if (Object.keys(cost).length === 0) {
@@ -1275,8 +1289,10 @@ export function createDesearchMcpServer(
     peopleClient?: PeopleClient,
     companyClient?: CompanyClient,
     monitorClient?: MonitorClient,
-    agentsClient?: AgentsClient | null
+    agentsClient?: AgentsClient | null,
+    verifyPolicy: VerifyRetentionPolicy = verifyRetentionPolicy
 ): McpServer {
+    const registerTool = registerGuardedTool.bind(undefined, verifyPolicy);
     // The agent tools exist only where the agents service is configured
     // (agents-client.ts). `agentsClient` is a test seam; null turns them off.
     const agentsSetup = agentsConfig();

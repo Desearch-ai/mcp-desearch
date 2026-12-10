@@ -19,6 +19,7 @@ const monitors = "/desearch/monitors";
 
 async function fakeApi(t) {
     const seen = [];
+    const policySeen = [];
     const revoked = new Set();
     const api = createServer(async (req, res) => {
         let raw = "";
@@ -27,6 +28,16 @@ async function fakeApi(t) {
         const key = req.headers.authorization;
         const body = raw ? JSON.parse(raw) : undefined;
         const owner = owners.find((candidate) => candidate.key === key);
+        if (url.pathname === "/desearch/auth/retention-policy") {
+            policySeen.push(key);
+            assert.equal(raw, "");
+            const denied = (!owner && key !== accountKey) || revoked.has(key);
+            res.writeHead(denied ? 401 : 200, { "content-type": "application/json", "cache-control": "no-store" })
+                .end(JSON.stringify(denied
+                    ? { detail: "Credential rejected" }
+                    : { policy_version: 1, zero_retention: false, index_search: false }));
+            return;
+        }
         seen.push({ key, method: req.method, path: url.pathname, query: url.searchParams, body, headers: req.headers });
 
         function json(status, data) {
@@ -79,7 +90,7 @@ async function fakeApi(t) {
     api.listen(0, "127.0.0.1");
     await once(api, "listening");
     t.after(() => new Promise((resolve) => api.close(resolve)));
-    return { base: `http://127.0.0.1:${api.address().port}`, seen, revoked };
+    return { base: `http://127.0.0.1:${api.address().port}`, seen, policySeen, revoked };
 }
 
 function operations(id) {
@@ -287,7 +298,7 @@ test("compiled MCP HTTP aliases and stdio keep API calls bound to their caller",
     api.revoked.add(accountKey);
     const deniedOAuth = await oauthTool("balance", {});
     assert.match(resultText(deniedOAuth), /HTTP 401: Credential rejected/);
-    assert.equal(api.seen.at(-1).key, accountKey);
+    assert.equal(api.policySeen.at(-1), accountKey);
 
     api.seen.length = 0;
     const transport = new StdioClientTransport({
@@ -304,8 +315,8 @@ test("compiled MCP HTTP aliases and stdio keep API calls bound to their caller",
         const before = api.seen.length;
         const denied = await client.callTool({ name: "monitor-webhook-rotate-secret", arguments: { monitor_id: alpha.id } });
         assert.match(resultText(denied), /HTTP 401: Credential rejected/);
-        assert.equal(api.seen.length, before + 1);
-        assert.equal(api.seen.at(-1).key, alpha.key);
+        assert.equal(api.seen.length, before);
+        assert.equal(api.policySeen.at(-1), alpha.key);
     } finally {
         await client.close();
     }

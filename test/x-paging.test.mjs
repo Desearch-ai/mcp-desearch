@@ -3,7 +3,7 @@ import test from "node:test";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 // The X routes that page (desearch-public-api routers/subnets.py): GET /twitter, /twitter/post/user,
 // /twitter/replies and /twitter/replies/post answer with a JSON list of posts and, when there is

@@ -684,6 +684,14 @@ The server is ready when the dot next to `desearch` in Settings → AI → MCP S
 
 ## Configuration ⚙️
 
+Before updating a hosted or self-hosted MCP server, make sure its configured
+Desearch API supports the per-key retention policy check. MCP verifies the
+credential's current policy before invoking a tool. When that check is
+unavailable, the tool call returns an error without contacting a provider.
+For opted-in zero-retention keys, the baseline permits `balance` and, where
+the API has enabled its verified serving index, `search-api` with `summary`
+omitted or false. The REST API still determines route admission.
+
 ### 1. Configure Cursor IDE to run the Desearch MCP server
 
 Open Cursor IDE, access command palette `Cmd+Shift+P` or `Ctrl+Shift+P`, and search for `Open MCP Settings`. Click on `Add new global MCP server` to open the `mcp.json` file.

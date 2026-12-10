@@ -60,7 +60,7 @@ test("playbooks call only agent tools that exist", () => {
 });
 
 test("every Desearch tool a playbook names is one the server offers", async () => {
-    const { createDesearchMcpServer } = await import("../build/server.js");
+    const { createDesearchMcpServer } = await import("./helpers/standard-server.mjs");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
     const server = createDesearchMcpServer("dsr_test_key", {}, undefined, undefined, undefined, null);

@@ -10,7 +10,7 @@ import { SALES_PLAYBOOK } from "../build/agents/sales.js";
 // An agent type's playbook leaves out "what does the person need?" (the type is picked; round 7, size).
 const TYPED_BASE = SALES_PLAYBOOK.replace(/\n## First: what does the person need\?[\s\S]*?(?=\n## )/, "");
 import { AGENT_TEMPLATES, TEMPLATE_IDS, readTemplate } from "../build/agents/templates.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { data } from "./result-data.mjs";
 
 // Agent types: each is a template (who to look for, where, what to write

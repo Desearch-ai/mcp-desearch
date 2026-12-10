@@ -3,7 +3,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { leadFiltersLine, registerAgentTools } from "../build/agents-tools.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { SALES_PLAYBOOK } from "../build/agents/sales.js";
 import { data } from "./result-data.mjs";
 

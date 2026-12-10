@@ -4,7 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AgentsError, createAgentsClient } from "../build/agents-client.js";
 import { AGENTS_BETA_LINE, AGENT_TOOL_NAMES, registerAgentTools } from "../build/agents-tools.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 // Agents ships as Beta, behind the console's Agents switch (release plan v3, section 2).
 
