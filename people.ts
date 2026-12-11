@@ -263,6 +263,25 @@ export function stringOf(value: unknown): string | undefined {
     return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
+export function taskSettlement(rawTask: unknown): Record<string, unknown> | undefined {
+    const task = objectOf(rawTask);
+    // Older API versions send only flat billing fields. Both shapes identify a recorded zero as settled.
+    const settlement = isPlainObject(task.settlement) ? task.settlement : undefined;
+    const billing = settlement ?? task;
+    const taskId = stringOf(task.task_id);
+    const reserved = numberOf(billing.reserved_cost_usd) ?? null;
+    const final = numberOf(billing.final_cost_usd) ?? null;
+    if (!taskId || (!settlement && reserved === null && final === null)) return undefined;
+    return {
+        task_id: taskId,
+        state: final === null ? "pending" : "settled",
+        reserved_cost_usd: reserved,
+        final_cost_usd: final,
+        refunded_usd: numberOf(billing.refunded_usd) ?? null,
+        settled_at: stringOf(billing.settled_at) ?? null,
+    };
+}
+
 // A check's `is_disqualifier` says whether it is a disqualifier. Checks scored before the
 // flag existed fall back to the worker's keyword rule, which also sets the flag; the API's
 // CSV `unverified_criteria` column (desearch-public-api src/utils/people_criteria.py) does the same.
@@ -486,7 +505,7 @@ export async function readPeopleStatus(
     args: { task_id: string; cursor?: string; limit?: number; include_people?: boolean }
 ): Promise<Record<string, unknown>> {
     const task = await client.getTask(args.task_id);
-    const summary = compactTask(task, { progress: true });
+    const summary: Record<string, unknown> = { ...compactTask(task, { progress: true }), settlement: taskSettlement(task) };
     const status = typeof summary.status === "string" ? summary.status : undefined;
     const includePeople = args.include_people !== false;
     if (!includePeople) {

@@ -1019,7 +1019,7 @@ function withCostInMetadata(result: ToolResult, costUsd: number | undefined): To
 }
 
 /** Searches that hold their most at the start and settle to what they deliver when they end. */
-const HOLDING_TOOLS = new Set(["people-search", "company-search"]);
+const HOLDING_TOOLS = new Set(["people-search", "company-search", "company-enrich"]);
 
 /**
  * The cost line under a paid result, every decimal kept: round 6 printed "$0.07" for a $0.075 hold. A search that
@@ -1031,11 +1031,27 @@ export function costLine(name: string, costUsd: number): string {
         : `Cost of this call: ${priceUsd(costUsd)} from the Desearch balance.`;
 }
 
-function structured(value: Record<string, unknown>): ToolResult {
-    return {
-        content: [{ type: "text", text: JSON.stringify(value) }],
-        structuredContent: value,
-    };
+function structured(
+    value: Record<string, unknown>,
+    content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(value) }]
+): ToolResult {
+    return { content, structuredContent: value };
+}
+
+const taskStatusOutput = z.object({
+    task_id: z.string(),
+    settlement: z.object({
+        task_id: z.string(),
+        state: z.enum(["pending", "settled"]),
+        reserved_cost_usd: z.number().nullable(),
+        final_cost_usd: z.number().nullable(),
+        refunded_usd: z.number().nullable(),
+        settled_at: z.string().nullable(),
+    }).optional(),
+}).passthrough();
+
+function structuredTaskStatus(value: Record<string, unknown>): ToolResult {
+    return structured(value, ok(value).content);
 }
 
 const WEB_RESULT_KEYS = ["data", "organic", "results", "search_results", "items", "search"];
@@ -1208,7 +1224,7 @@ function registerGuardedTool(
     description: string,
     inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject,
     handler: ToolHandler,
-    outputSchema?: Record<string, z.ZodTypeAny>,
+    outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject,
     annotations: ToolAnnotations = READ_ONLY_OPEN_WORLD
 ): void {
     // SDK 1.30's tool generics blow the TypeScript instantiation limit on these
@@ -1219,7 +1235,7 @@ function registerGuardedTool(
             title: string;
             description: string;
             inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject;
-            outputSchema?: Record<string, z.ZodTypeAny>;
+            outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject;
             annotations: ToolAnnotations & { title: string };
         },
         callback: ToolHandler
@@ -2317,7 +2333,7 @@ export function createDesearchMcpServer(
         apiKey,
         "people-search-status",
         "Get People Search Status",
-        "Status, progress, and cost of one People Search task, plus a page of the people found so far: name, handle, url, platform, audience, location, fit score, why they matched, contacts, and links. Free: it reads a search you already started and runs no new search. Cost fields are reserved_cost_usd and, once the search ended, final_cost_usd. People come from public profiles and posts on the search's platform, with only the contacts they list publicly. People arrive while the search runs: pass the returned next_cursor as cursor on the next call to get only the people found since then. When done is true and has_more is false you have everyone the search found. An ended task has completion_reason (why it stopped), coverage_limited: true when a budget stopped it before count (more people may match), and warnings such as partial_enrichment (some profiles could not be read, so those people were scored on the search hit; they show enrichment: failed). Each person has fully_verified (every criterion confirmed by their own profile or posts) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the person still qualified.",
+        "Status, progress, and cost of one People Search task, plus a page of the people found so far: name, handle, url, platform, audience, location, fit score, why they matched, contacts, and links. Free: it reads a search you already started and runs no new search. Cost fields are reserved_cost_usd and, once the search settles, final_cost_usd. The settlement object includes the task ID, state, reservation, final cost, refund, and settlement time. People come from public profiles and posts on the search's platform, with only the contacts they list publicly. People arrive while the search runs: pass the returned next_cursor as cursor on the next call to get only the people found since then. When done is true and has_more is false you have everyone the search found. An ended task has completion_reason (why it stopped), coverage_limited: true when a budget stopped it before count (more people may match), and warnings such as partial_enrichment (some profiles could not be read, so those people were scored on the search hit; they show enrichment: failed). Each person has fully_verified (every criterion confirmed by their own profile or posts) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the person still qualified.",
         strictArgs({
             task_id: peopleTaskId,
             cursor: z
@@ -2341,12 +2357,12 @@ export function createDesearchMcpServer(
         }),
         async (args) => {
             try {
-                return ok(await readPeopleStatus(people, args));
+                return structuredTaskStatus(await readPeopleStatus(people, args));
             } catch (error) {
                 return fail("People Search Status error", error);
             }
         },
-        undefined,
+        taskStatusOutput,
         READ_ONLY_OPEN_WORLD
     );
 
@@ -2706,7 +2722,7 @@ export function createDesearchMcpServer(
         apiKey,
         "company-search-status",
         "Get Company Search Status",
-        "Status, progress, and cost of one Company Search or Company Enrich task, plus a page of the companies delivered so far: domain, name, url, location, fit score (null for Company Enrich) and why it matched, primary_email and primary_contact, public emails, phones, and social profiles with the page each came from (source_url), leaders with their roles, title, LinkedIn profile, and emails (each with its verification status; inferred ones with source: inferred and a confidence), contact_coverage, and enrichment (status partial or complete, and each stage: profile, contacts, people, email_patterns, email_check). Free: it reads a task you already started and runs no new search. Cost fields are reserved_cost_usd and, once the task ended, final_cost_usd. The data came from each company's own website, public web search, and public LinkedIn profiles. " +
+        "Status, progress, and cost of one Company Search or Company Enrich task, plus a page of the companies delivered so far: domain, name, url, location, fit score (null for Company Enrich) and why it matched, primary_email and primary_contact, public emails, phones, and social profiles with the page each came from (source_url), leaders with their roles, title, LinkedIn profile, and emails (each with its verification status; inferred ones with source: inferred and a confidence), contact_coverage, and enrichment (status partial or complete, and each stage: profile, contacts, people, email_patterns, email_check). Free: it reads a task you already started and runs no new search. Cost fields are reserved_cost_usd and, once the task settles, final_cost_usd. The settlement object includes the task ID, state, reservation, final cost, refund, and settlement time. The data came from each company's own website, public web search, and public LinkedIn profiles. " +
             "Companies arrive while the task runs and are filled in place by the later stages: pass the returned next_cursor as cursor to get only the companies delivered since then, and call without cursor to read every company in its latest version. stage enriching means every company is delivered and only later stages of some are left. When done is true and has_more is false you have every company. An ended task has completion_reason (why it stopped; all_domains_processed for Company Enrich or a search restricted to the domains its query names, listed as only_domains), coverage_limited: true when a limit stopped it before count (more companies may match: the next hint says how to continue it with continue_from), and warnings. A search with a budget shows max_cost_usd, and progress.effort_units once it ended (the search effort billed where the companies delivered do not cover it); a continued search shows continue_from. Company Search results have fully_verified (every criterion confirmed by the company's own pages) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the company still qualified.",
         strictArgs({
             task_id: companyTaskId,
@@ -2733,12 +2749,12 @@ export function createDesearchMcpServer(
         }),
         async (args) => {
             try {
-                return ok(await readCompanyStatus(companies, args));
+                return structuredTaskStatus(await readCompanyStatus(companies, args));
             } catch (error) {
                 return fail("Company Search Status error", error);
             }
         },
-        undefined,
+        taskStatusOutput,
         READ_ONLY_OPEN_WORLD
     );
 
