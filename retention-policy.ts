@@ -1,4 +1,5 @@
 import { fetch } from "undici";
+import { invalidateKeyScope } from "./oauth/validate-key.js";
 import { DESEARCH_API_BASE_URL } from "./desearch-api.js";
 
 export type RetentionPolicy =
@@ -20,7 +21,12 @@ export async function verifyRetentionPolicy(apiKey: string): Promise<RetentionPo
         });
         if (response.status !== 200) {
             await response.body?.cancel();
-            return { kind: response.status === 401 ? "invalid" : "unavailable" };
+            if (response.status === 401) {
+                invalidateKeyScope(apiKey);
+                return { kind: "invalid" };
+            }
+            // Older API releases have no policy authority and cannot use private key modes.
+            return { kind: response.status === 404 ? "standard" : "unavailable" };
         }
         const noStore = response.headers.get("cache-control")?.split(",")
             .some((value) => value.trim().toLowerCase() === "no-store");

@@ -646,23 +646,31 @@ test("pasted-key validation requires an explicit account-wide decision and never
             calls.push({ url: String(url), authorization });
             assert.equal(init.redirect, "error");
             assert.equal(init.cache, "no-store");
-            const [status, body] = replies.get(authorization);
+            const [status, body] = String(url).includes("/twitter/trends")
+                ? [422, {}]
+                : replies.get(authorization);
             return new Response(JSON.stringify({ ...body, echo: authorization }), { status });
         };
 
         assert.deepEqual(await validateDesearchApiKey("synthetic-account", fakeFetch), { ok: true });
         for (const key of [...replies.keys()].slice(1)) {
             const result = await validateDesearchApiKey(key, fakeFetch);
+            if (key === "synthetic-missing-endpoint") {
+                assert.deepEqual(result, { ok: true });
+                continue;
+            }
             assert.equal(result.ok, false, key);
             const rejected = ["synthetic-owner-a", "synthetic-owner-b", "synthetic-revoked"].includes(key);
             assert.equal(result.reason, rejected ? "rejected" : "unavailable");
             assert.equal(result.message.includes(key), false);
         }
-        assert.deepEqual(calls, [...replies.keys()].map((authorization) => ({
-            url: "https://api.example.test/desearch/auth/key-scope",
-            authorization,
-        })));
-        assert.deepEqual(warnings, [422, 404, 503, 302].map((status) =>
+        assert.deepEqual(calls, [...replies.keys()].flatMap((authorization) => [
+            { url: "https://api.example.test/desearch/auth/key-scope", authorization },
+            ...(authorization === "synthetic-missing-endpoint"
+                ? [{ url: "https://api.example.test/twitter/trends?woeid=1&count=1", authorization }]
+                : []),
+        ]));
+        assert.deepEqual(warnings, [422, 503, 302].map((status) =>
             `Desearch API key check returned unexpected HTTP ${status}`));
     } finally {
         console.warn = originalWarn;
@@ -2705,4 +2713,58 @@ test("/mcp refuses an access token saved into a sign-in that was already revoked
         });
         assert.equal((await callSearch(origin, token)).status, 401);
     });
+});
+
+test("legacy API validation after a 404 rejects credentials and fails closed on errors", async () => {
+    for (const [status, expected] of [[401, "rejected"], [403, "rejected"], [200, "unavailable"], [503, "unavailable"]]) {
+        const fetchImpl = async url => new Response("{}", {
+            status: String(url).endsWith("/key-scope") ? 404 : status,
+        });
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fetchImpl)).reason, expected);
+    }
+    const timeout = async () => { throw new DOMException("Timed out", "TimeoutError"); };
+    assert.equal((await validateDesearchApiKey("legacy-fixture", timeout)).reason, "unavailable");
+});
+
+test("key scope coalesces concurrent checks, separates keys and expires or invalidates decisions", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    const calls = [];
+    t.mock.method(Date, "now", () => now);
+    let now = 10000;
+    globalThis.fetch = async (_, request) => {
+        calls.push(request.headers.Authorization);
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        await Promise.all(Array.from({ length: 20 }, () => checkDesearchApiKey("cache-fixture-a")));
+        await checkDesearchApiKey("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-b");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b"]);
+        now += 30_000;
+        await checkDesearchApiKey("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-a");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b", "cache-fixture-a", "cache-fixture-a"]);
+    } finally {
+        invalidateKeyScope("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-b");
+        globalThis.fetch = previous;
+    }
+});
+
+test("hosted MCP budget credential is sent only to key-scope and never to its legacy fallback", async () => {
+    const previous = process.env.KEY_SCOPE_MCP_TOKEN;
+    process.env.KEY_SCOPE_MCP_TOKEN = "synthetic-budget-proof";
+    try {
+        const observed = [];
+        const fixtureFetch = async (url, request) => {
+            observed.push(request.headers["X-Key-Scope-MCP-Token"]);
+            return new Response("{}", { status: String(url).endsWith("/key-scope") ? 404 : 422 });
+        };
+        assert.deepEqual(await validateDesearchApiKey("legacy-fixture", fixtureFetch), { ok: true });
+        assert.deepEqual(observed, ["synthetic-budget-proof", undefined]);
+    } finally {
+        restoreEnv("KEY_SCOPE_MCP_TOKEN", previous);
+    }
 });

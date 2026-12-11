@@ -1,3 +1,4 @@
+import { invalidateKeyScope } from "./oauth/validate-key.js";
 import { fetch } from "undici";
 import { recordResponseCost } from "./cost-meta.js";
 
@@ -106,6 +107,7 @@ export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API
                 // Not JSON: keep the text.
             }
         }
+        if (response.status === 401) invalidateKeyScope(apiKey);
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${errorDetail(data, text)}`);
         }

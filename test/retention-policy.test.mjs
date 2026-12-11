@@ -96,6 +96,15 @@ test("the writer gates raw-key tools before handing content to REST or direct Ag
             assert.match(text(rejected), /HTTP 503/);
             assert.doesNotMatch(text(rejected), new RegExp(canary));
         }
+        policy({ detail: "old API" }, 404);
+        pool.intercept({ path: "/desearch/balance", method: "GET", headers: { authorization: credential } })
+            .reply(200, { balance_usd: 4, currency: "USD" }, header);
+        assert.equal((await call("balance")).isError, undefined);
+
+        pool.intercept({ path: probe, method: "GET" })
+            .replyWithError(new DOMException("Timed out", "TimeoutError"));
+        assert.match(text(await call("agent-contacts")), /HTTP 503/);
+
         policy({ detail: "revoked" }, 401);
         const revoked = await call("agent-contacts");
         assert.match(text(revoked), /HTTP 401/);
