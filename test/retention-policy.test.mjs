@@ -101,6 +101,18 @@ test("the writer gates raw-key tools before handing content to REST or direct Ag
             .reply(200, { balance_usd: 4, currency: "USD" }, header);
         assert.equal((await call("balance")).isError, undefined);
 
+        const previousRequired = process.env.RETENTION_AUTHORITY_REQUIRED;
+        process.env.RETENTION_AUTHORITY_REQUIRED = "1";
+        try {
+            policy({ detail: "authority accidentally missing" }, 404);
+            const required = await call("agent-contacts");
+            assert.equal(required.isError, true);
+            assert.match(text(required), /HTTP 503/);
+        } finally {
+            if (previousRequired === undefined) delete process.env.RETENTION_AUTHORITY_REQUIRED;
+            else process.env.RETENTION_AUTHORITY_REQUIRED = previousRequired;
+        }
+
         pool.intercept({ path: probe, method: "GET" })
             .replyWithError(new DOMException("Timed out", "TimeoutError"));
         assert.match(text(await call("agent-contacts")), /HTTP 503/);

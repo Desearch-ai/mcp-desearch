@@ -26,7 +26,11 @@ export async function verifyRetentionPolicy(apiKey: string): Promise<RetentionPo
                 return { kind: "invalid" };
             }
             // Older API releases have no policy authority and cannot use private key modes.
-            return { kind: response.status === 404 ? "standard" : "unavailable" };
+            return {
+                kind: response.status === 404 && process.env.RETENTION_AUTHORITY_REQUIRED !== "1"
+                    ? "standard"
+                    : "unavailable",
+            };
         }
         const noStore = response.headers.get("cache-control")?.split(",")
             .some((value) => value.trim().toLowerCase() === "no-store");

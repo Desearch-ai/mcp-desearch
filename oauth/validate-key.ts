@@ -73,7 +73,7 @@ export async function validateDesearchApiKey(
             redirect: "error",
             signal: controller.signal,
         });
-        if (response.status === 404) {
+        if (response.status === 404 && process.env.RETENTION_AUTHORITY_REQUIRED !== "1") {
             await response.body?.cancel().catch(() => undefined);
             // Use the pre-authority validation contract. A 404 alone never verifies a key.
             const legacy = await fetchImpl(`${base}/twitter/trends?woeid=1&count=1`, {
@@ -119,6 +119,12 @@ export async function checkDesearchApiKey(apiKey: string): Promise<KeyCheck> {
     const check = validateDesearchApiKey(apiKey).then(result => {
         // A 401 on a parallel request may already have invalidated this lookup.
         if (activeChecks.get(key) === check && result.ok && now + SCOPE_CACHE_TTL_MS > Date.now()) {
+            if (accountWideScopes.size >= MAX_CACHED_SCOPES) {
+                const currentTime = Date.now();
+                for (const [cachedKey, expiresAt] of accountWideScopes) {
+                    if (expiresAt <= currentTime) accountWideScopes.delete(cachedKey);
+                }
+            }
             if (accountWideScopes.size >= MAX_CACHED_SCOPES) {
                 const oldest = accountWideScopes.keys().next().value;
                 if (oldest !== undefined) accountWideScopes.delete(oldest);

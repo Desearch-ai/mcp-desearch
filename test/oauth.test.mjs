@@ -2768,3 +2768,51 @@ test("hosted MCP budget credential is sent only to key-scope and never to its le
         restoreEnv("KEY_SCOPE_MCP_TOKEN", previous);
     }
 });
+
+test("required key authority disables legacy credential validation on 404", async () => {
+    const previous = process.env.RETENTION_AUTHORITY_REQUIRED;
+    process.env.RETENTION_AUTHORITY_REQUIRED = "1";
+    try {
+        let checks = 0;
+        const fixtureFetch = async url => {
+            checks++;
+            assert.ok(String(url).endsWith("/key-scope"));
+            return new Response("{}", { status: 404 });
+        };
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fixtureFetch)).reason, "unavailable");
+        assert.equal(checks, 1);
+    } finally {
+        restoreEnv("RETENTION_AUTHORITY_REQUIRED", previous);
+    }
+});
+
+test("the key-scope cache evicts expired entries before unexpired entries at capacity", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    let now = 10000;
+    const keys = Array.from({ length: 4095 }, (_, index) => "capacity-fixture-" + index);
+    let completeEarlierCheck;
+    const earlier = new Promise(resolve => { completeEarlierCheck = resolve; });
+    const fetched = [];
+    t.mock.method(Date, "now", () => now);
+    globalThis.fetch = async (_, request) => {
+        const key = request.headers.Authorization;
+        fetched.push(key);
+        if (key === "capacity-fixture-earlier") await earlier;
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        const earlierCheck = checkDesearchApiKey("capacity-fixture-earlier");
+        now++;
+        for (const key of keys) await checkDesearchApiKey(key);
+        completeEarlierCheck();
+        await earlierCheck;
+        now += 29_999;
+        await checkDesearchApiKey("capacity-fixture-overflow");
+        await checkDesearchApiKey(keys[0]);
+        assert.equal(fetched.filter(key => key === keys[0]).length, 1);
+    } finally {
+        globalThis.fetch = previous;
+        for (const key of [...keys, "capacity-fixture-earlier", "capacity-fixture-overflow"]) invalidateKeyScope(key);
+    }
+});
