@@ -13,7 +13,8 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
-import { priceUsd } from "./search-prices.js";
+import { verifyRetentionPolicy, type VerifyRetentionPolicy } from "./retention-policy.js";
+import { priceUsd, X_POST_RATE, X_RETURNED_USER_RATE } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
 import { createShortLink } from "./oauth/short-link.js";
 import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
@@ -376,8 +377,7 @@ const MONITOR_WEBHOOK_TEST: ToolAnnotations = {
     openWorldHint: true,
 };
 
-/** What every X read tool costs, at the list price (search-prices.ts). */
-const X_PRICE = " Cost: $0.15 per 1,000 posts returned, from the Desearch balance: up to $0.003 for 20 posts.";
+const xPostPrice = ` Cost: ${X_POST_RATE}, from the Desearch balance.`;
 
 const optionalPostCount = z
     .number()
@@ -1018,7 +1018,7 @@ function withCostInMetadata(result: ToolResult, costUsd: number | undefined): To
 }
 
 /** Searches that hold their most at the start and settle to what they deliver when they end. */
-const HOLDING_TOOLS = new Set(["people-search", "company-search"]);
+const HOLDING_TOOLS = new Set(["people-search", "company-search", "company-enrich"]);
 
 /**
  * The cost line under a paid result, every decimal kept: round 6 printed "$0.07" for a $0.075 hold. A search that
@@ -1030,11 +1030,27 @@ export function costLine(name: string, costUsd: number): string {
         : `Cost of this call: ${priceUsd(costUsd)} from the Desearch balance.`;
 }
 
-function structured(value: Record<string, unknown>): ToolResult {
-    return {
-        content: [{ type: "text", text: JSON.stringify(value) }],
-        structuredContent: value,
-    };
+function structured(
+    value: Record<string, unknown>,
+    content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(value) }]
+): ToolResult {
+    return { content, structuredContent: value };
+}
+
+const taskStatusOutput = z.object({
+    task_id: z.string(),
+    settlement: z.object({
+        task_id: z.string(),
+        state: z.enum(["pending", "settled"]),
+        reserved_cost_usd: z.number().nullable(),
+        final_cost_usd: z.number().nullable(),
+        refunded_usd: z.number().nullable(),
+        settled_at: z.string().nullable(),
+    }).optional(),
+}).passthrough();
+
+function structuredTaskStatus(value: Record<string, unknown>): ToolResult {
+    return structured(value, ok(value).content);
 }
 
 const WEB_RESULT_KEYS = ["data", "organic", "results", "search_results", "items", "search"];
@@ -1198,7 +1214,8 @@ function fail(label: string, error: unknown): ToolResult {
     };
 }
 
-function registerTool(
+function registerGuardedTool(
+    verifyPolicy: VerifyRetentionPolicy,
     server: McpServer,
     apiKey: string,
     name: string,
@@ -1206,7 +1223,7 @@ function registerTool(
     description: string,
     inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject,
     handler: ToolHandler,
-    outputSchema?: Record<string, z.ZodTypeAny>,
+    outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject,
     annotations: ToolAnnotations = READ_ONLY_OPEN_WORLD
 ): void {
     // SDK 1.30's tool generics blow the TypeScript instantiation limit on these
@@ -1217,7 +1234,7 @@ function registerTool(
             title: string;
             description: string;
             inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject;
-            outputSchema?: Record<string, z.ZodTypeAny>;
+            outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject;
             annotations: ToolAnnotations & { title: string };
         },
         callback: ToolHandler
@@ -1230,6 +1247,18 @@ function registerTool(
                     "Desearch API key required. Send it in the Authorization: Bearer <key> header or the x-api-key header."
                 )
             );
+        }
+        const policy = await verifyPolicy(apiKey);
+        if (policy.kind === "invalid") {
+            return fail("Desearch", "HTTP 401: Credential rejected");
+        }
+        if (policy.kind === "unavailable") {
+            return fail("Desearch", "HTTP 503: Credential authority unavailable");
+        }
+        if (policy.kind === "zero-retention" && name !== "balance" && !(
+            name === "search-api" && policy.indexSearch && (args.summary === undefined || args.summary === false)
+        )) {
+            return fail("Desearch", "HTTP 403: This tool is unavailable for zero-retention keys (error_code: zero_retention_route_unavailable)");
         }
         const { result, cost } = await withCostMeter(() => handler(args));
         if (Object.keys(cost).length === 0) {
@@ -1275,8 +1304,10 @@ export function createDesearchMcpServer(
     peopleClient?: PeopleClient,
     companyClient?: CompanyClient,
     monitorClient?: MonitorClient,
-    agentsClient?: AgentsClient | null
+    agentsClient?: AgentsClient | null,
+    verifyPolicy: VerifyRetentionPolicy = verifyRetentionPolicy
 ): McpServer {
+    const registerTool = registerGuardedTool.bind(undefined, verifyPolicy);
     // The agent tools exist only where the agents service is configured
     // (agents-client.ts). `agentsClient` is a test seam; null turns them off.
     const agentsSetup = agentsConfig();
@@ -1304,7 +1335,7 @@ export function createDesearchMcpServer(
         {
             instructions:
                 (agents ? `${AGENT_LEAD} ` : "") +
-                "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the account can still spend in USD (free). Calls need a Desearch API key." +
+                "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the billing account can still spend in USD (free for account-wide and admitted isolated keys). Calls need a Desearch API key." +
                 (agents ? AGENT_INSTRUCTIONS : ""),
         }
     );
@@ -1392,7 +1423,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-search",
         "X Search",
-        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement; sort picks Top (default) or Latest. The API reads X in pages of up to 20 posts and returns every post on the pages it read; when there are more, the result also gives next_cursor: call again with cursor for the next page. Cost: $0.15 per 1,000 posts returned (at least 10 a search, an empty one included), from the Desearch balance: up to $0.003 a page of 20, $0.015 for count 100.",
+        "Search X (Twitter) using Desearch AI. Optional filters narrow by user, date, language, verification, media, and engagement. Choose Top (default) or Latest. The API reads pages of up to 20 posts. When more posts may be available, pass next_cursor as cursor for the next page." + xPostPrice + " A successful search bills at least 10 posts, including an empty result. A 20-post page costs $0.003, and count 100 costs at most $0.015.",
         {
             query: z
                 .string()
@@ -1577,7 +1608,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-urls",
         "Get X Posts by URLs",
-        "Fetch full X (Twitter) posts for a list of post URLs.",
+        "Fetch full X (Twitter) posts for a list of post URLs." + xPostPrice + " Each unique post returned is billed once, with no minimum.",
         {
             urls: z
                 .array(z.string())
@@ -1598,7 +1629,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-by-id",
         "Get X Post by ID",
-        "Fetch a single X (Twitter) post by its ID.",
+        "Fetch a single X (Twitter) post by its ID." + xPostPrice,
         {
             id: z.string().describe("The unique ID of the post, example: '1234567890'"),
         },
@@ -1616,7 +1647,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-posts-by-user",
         "Search X Posts by User",
-        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Search X (Twitter) posts by a specific user, with an optional keyword query. Ranked by relevance, not time (for the user's latest posts in time order, use x-user-posts). One page of up to 20 posts; when there are more, the result also gives next_cursor: call again with cursor for the next page." + xPostPrice + " A successful search bills at least 10 posts, including an empty result.",
         {
             user: z.string().describe("User to search for, example: 'elonmusk'"),
             query: z.string().optional().describe("Advanced search query to filter this user's posts."),
@@ -1646,7 +1677,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-retweeters",
         "List X Post Retweeters",
-        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users." + X_PRICE,
+        "List users who retweeted an X (Twitter) post. Pass cursor to page through more users." + ` Cost: ${X_RETURNED_USER_RATE}, from the Desearch balance. An empty page is free.`,
         {
             id: z.string().describe("The ID of the post to get retweeters for."),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
@@ -1666,7 +1697,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-posts",
         "Get X User Timeline",
-        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts." + X_PRICE,
+        "Retrieve a user's X (Twitter) timeline posts by username. Pass cursor to page through more posts." + xPostPrice + " A nonempty page bills at least 10 posts, with at most 60 posts per page. An empty page is free.",
         {
             username: z.string().describe("Username to fetch posts for, example: 'elonmusk'"),
             cursor: z.string().optional().describe("Cursor for pagination from a previous response."),
@@ -1686,7 +1717,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-user-replies",
         "Get X User Replies",
-        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Fetch posts and replies by an X (Twitter) user, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + xPostPrice + " A nonempty page bills at least 10 posts unless count is smaller. An empty page is free.",
         {
             user: z.string().describe("Username of the user to search for, example: 'elonmusk'"),
             count: optionalPostCount,
@@ -1708,7 +1739,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-post-replies",
         "Get X Post Replies",
-        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + X_PRICE,
+        "Fetch replies to an X (Twitter) post, with an optional keyword query, newest first: one page of up to count (API default 10). When there are more, the result also gives next_cursor: call again with cursor for the next page." + xPostPrice + " A nonempty page bills at least 10 posts unless count is smaller. An empty page is free.",
         {
             post_id: z.string().describe("The ID of the post to fetch replies for."),
             count: optionalPostCount,
@@ -1762,7 +1793,7 @@ export function createDesearchMcpServer(
         apiKey,
         "x-trends",
         "Get X Trends",
-        "Retrieve trending topics on X (Twitter) for a location by its WOEID using Desearch.",
+        "Retrieve trending topics on X (Twitter) for a location by its WOEID using Desearch. Cost: $0.15 per 1,000 trends, from the Desearch balance. The minimum request is 30 trends ($0.0045).",
         {
             woeid: z
                 .number()
@@ -2301,7 +2332,7 @@ export function createDesearchMcpServer(
         apiKey,
         "people-search-status",
         "Get People Search Status",
-        "Status, progress, and cost of one People Search task, plus a page of the people found so far: name, handle, url, platform, audience, location, fit score, why they matched, contacts, and links. Free: it reads a search you already started and runs no new search. Cost fields are reserved_cost_usd and, once the search ended, final_cost_usd. People come from public profiles and posts on the search's platform, with only the contacts they list publicly. People arrive while the search runs: pass the returned next_cursor as cursor on the next call to get only the people found since then. When done is true and has_more is false you have everyone the search found. An ended task has completion_reason (why it stopped), coverage_limited: true when a budget stopped it before count (more people may match), and warnings such as partial_enrichment (some profiles could not be read, so those people were scored on the search hit; they show enrichment: failed). Each person has fully_verified (every criterion confirmed by their own profile or posts) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the person still qualified.",
+        "Status, progress, and cost of one People Search task, plus a page of the people found so far: name, handle, url, platform, audience, location, fit score, why they matched, contacts, and links. Free: it reads a search you already started and runs no new search. Cost fields are reserved_cost_usd and, once the search settles, final_cost_usd. The settlement object includes the task ID, state, reservation, final cost, refund, and settlement time. People come from public profiles and posts on the search's platform, with only the contacts they list publicly. People arrive while the search runs: pass the returned next_cursor as cursor on the next call to get only the people found since then. When done is true and has_more is false you have everyone the search found. An ended task has completion_reason (why it stopped), coverage_limited: true when a budget stopped it before count (more people may match), and warnings such as partial_enrichment (some profiles could not be read, so those people were scored on the search hit; they show enrichment: failed). Each person has fully_verified (every criterion confirmed by their own profile or posts) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the person still qualified.",
         strictArgs({
             task_id: peopleTaskId,
             cursor: z
@@ -2325,12 +2356,12 @@ export function createDesearchMcpServer(
         }),
         async (args) => {
             try {
-                return ok(await readPeopleStatus(people, args));
+                return structuredTaskStatus(await readPeopleStatus(people, args));
             } catch (error) {
                 return fail("People Search Status error", error);
             }
         },
-        undefined,
+        taskStatusOutput,
         READ_ONLY_OPEN_WORLD
     );
 
@@ -2690,7 +2721,7 @@ export function createDesearchMcpServer(
         apiKey,
         "company-search-status",
         "Get Company Search Status",
-        "Status, progress, and cost of one Company Search or Company Enrich task, plus a page of the companies delivered so far: domain, name, url, location, fit score (null for Company Enrich) and why it matched, primary_email and primary_contact, public emails, phones, and social profiles with the page each came from (source_url), leaders with their roles, title, LinkedIn profile, and emails (each with its verification status; inferred ones with source: inferred and a confidence), contact_coverage, and enrichment (status partial or complete, and each stage: profile, contacts, people, email_patterns, email_check). Free: it reads a task you already started and runs no new search. Cost fields are reserved_cost_usd and, once the task ended, final_cost_usd. The data came from each company's own website, public web search, and public LinkedIn profiles. " +
+        "Status, progress, and cost of one Company Search or Company Enrich task, plus a page of the companies delivered so far: domain, name, url, location, fit score (null for Company Enrich) and why it matched, primary_email and primary_contact, public emails, phones, and social profiles with the page each came from (source_url), leaders with their roles, title, LinkedIn profile, and emails (each with its verification status; inferred ones with source: inferred and a confidence), contact_coverage, and enrichment (status partial or complete, and each stage: profile, contacts, people, email_patterns, email_check). Free: it reads a task you already started and runs no new search. Cost fields are reserved_cost_usd and, once the task settles, final_cost_usd. The settlement object includes the task ID, state, reservation, final cost, refund, and settlement time. The data came from each company's own website, public web search, and public LinkedIn profiles. " +
             "Companies arrive while the task runs and are filled in place by the later stages: pass the returned next_cursor as cursor to get only the companies delivered since then, and call without cursor to read every company in its latest version. stage enriching means every company is delivered and only later stages of some are left. When done is true and has_more is false you have every company. An ended task has completion_reason (why it stopped; all_domains_processed for Company Enrich or a search restricted to the domains its query names, listed as only_domains), coverage_limited: true when a limit stopped it before count (more companies may match: the next hint says how to continue it with continue_from), and warnings. A search with a budget shows max_cost_usd, and progress.effort_units once it ended (the search effort billed where the companies delivered do not cover it); a continued search shows continue_from. Company Search results have fully_verified (every criterion confirmed by the company's own pages) and unverified_criteria (criteria that are unknown or not met, or a disqualifier that applies). These are information only: the company still qualified.",
         strictArgs({
             task_id: companyTaskId,
@@ -2717,12 +2748,12 @@ export function createDesearchMcpServer(
         }),
         async (args) => {
             try {
-                return ok(await readCompanyStatus(companies, args));
+                return structuredTaskStatus(await readCompanyStatus(companies, args));
             } catch (error) {
                 return fail("Company Search Status error", error);
             }
         },
-        undefined,
+        taskStatusOutput,
         READ_ONLY_OPEN_WORLD
     );
 
@@ -3141,7 +3172,7 @@ export function createDesearchMcpServer(
         apiKey,
         "balance",
         "Get Balance",
-        "What the Desearch account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. It already subtracts charges from the last minute and shows top-ups (card, TAO, Gamma) as soon as they are credited. A paid tool the balance cannot cover fails with 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
+        "What the shared Desearch billing account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. Available to account-wide and admitted isolated keys. The amount covers the billing account as a whole. It already subtracts unsettled spend and shows top-ups (card, TAO, Gamma) as soon as they are credited. An account-wide call without funds can return 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
         strictArgs({}),
         async () => {
             try {

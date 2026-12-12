@@ -174,7 +174,7 @@ export function peopleClientFor(call: DesearchApi): PeopleClient {
         async startSearch(platform, body, idempotencyKey) {
             const { status, data } = await call("POST", `/desearch/people/search/${platform}`, {
                 body,
-                headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+                idempotencyKey,
             });
             return { status, data };
         },
@@ -261,6 +261,25 @@ export function numberOf(value: unknown): number | undefined {
 
 export function stringOf(value: unknown): string | undefined {
     return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+export function taskSettlement(rawTask: unknown): Record<string, unknown> | undefined {
+    const task = objectOf(rawTask);
+    // Older API versions send only flat billing fields. Both shapes identify a recorded zero as settled.
+    const settlement = isPlainObject(task.settlement) ? task.settlement : undefined;
+    const billing = settlement ?? task;
+    const taskId = stringOf(task.task_id);
+    const reserved = numberOf(billing.reserved_cost_usd) ?? null;
+    const final = numberOf(billing.final_cost_usd) ?? null;
+    if (!taskId || (!settlement && reserved === null && final === null)) return undefined;
+    return {
+        task_id: taskId,
+        state: final === null ? "pending" : "settled",
+        reserved_cost_usd: reserved,
+        final_cost_usd: final,
+        refunded_usd: numberOf(billing.refunded_usd) ?? null,
+        settled_at: stringOf(billing.settled_at) ?? null,
+    };
 }
 
 // A check's `is_disqualifier` says whether it is a disqualifier. Checks scored before the
@@ -486,7 +505,7 @@ export async function readPeopleStatus(
     args: { task_id: string; cursor?: string; limit?: number; include_people?: boolean }
 ): Promise<Record<string, unknown>> {
     const task = await client.getTask(args.task_id);
-    const summary = compactTask(task, { progress: true });
+    const summary: Record<string, unknown> = { ...compactTask(task, { progress: true }), settlement: taskSettlement(task) };
     const status = typeof summary.status === "string" ? summary.status : undefined;
     const includePeople = args.include_people !== false;
     if (!includePeople) {

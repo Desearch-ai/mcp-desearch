@@ -621,57 +621,57 @@ test("an invalid API key does not issue a code or echo the key", async () => {
     });
 });
 
-test("key validation accepts only HTTP 422", async () => {
+test("pasted-key validation requires an explicit account-wide decision and never falls back", async () => {
     const previous = process.env.DESEARCH_API_BASE;
-    process.env.DESEARCH_API_BASE = "https://api.desearch.ai";
+    process.env.DESEARCH_API_BASE = "https://api.example.test";
     const warnings = [];
     const originalWarn = console.warn;
-    console.warn = (message) => {
-        warnings.push(String(message));
-    };
+    console.warn = (message) => warnings.push(String(message));
     try {
         const calls = [];
-        const statuses = new Map([
-            ["dt_ok", 422],
-            ["dt_nope", 401],
-            ["fake-forbid", 403],
-            ["dt_paid", 402],
-            ["dt_http200", 200],
-            ["dt_down", 500],
-            ["dt_limit", 429],
+        const replies = new Map([
+            ["synthetic-account", [200, { key_scope: "account_wide" }]],
+            ["synthetic-owner-a", [200, { key_scope: "isolated" }]],
+            ["synthetic-owner-b", [403, { detail: "forbidden" }]],
+            ["synthetic-revoked", [401, {}]],
+            ["synthetic-unknown-scope", [200, { key_scope: "future" }]],
+            ["synthetic-missing-scope", [200, { ok: true }]],
+            ["synthetic-legacy", [422, {}]],
+            ["synthetic-missing-endpoint", [404, {}]],
+            ["synthetic-down", [503, {}]],
+            ["synthetic-redirect", [302, {}]],
         ]);
         const fakeFetch = async (url, init) => {
             const authorization = init.headers.Authorization;
             calls.push({ url: String(url), authorization });
-            const status = statuses.get(authorization);
-            return new Response(JSON.stringify({ echo: authorization }), { status });
+            assert.equal(init.redirect, "error");
+            assert.equal(init.cache, "no-store");
+            const [status, body] = String(url).includes("/twitter/trends")
+                ? [422, {}]
+                : replies.get(authorization);
+            return new Response(JSON.stringify({ ...body, echo: authorization }), { status });
         };
-        assert.equal((await validateDesearchApiKey("dt_ok", fakeFetch)).ok, true);
-        const rejected = await validateDesearchApiKey("dt_nope", fakeFetch);
-        assert.equal(rejected.ok, false);
-        assert.match(rejected.message, /rejected/);
-        const forbidden = await validateDesearchApiKey("fake-forbid", fakeFetch);
-        assert.equal(forbidden.ok, false);
-        assert.match(forbidden.message, /rejected/);
-        for (const key of ["dt_paid", "dt_http200", "dt_down", "dt_limit"]) {
+
+        assert.deepEqual(await validateDesearchApiKey("synthetic-account", fakeFetch), { ok: true });
+        for (const key of [...replies.keys()].slice(1)) {
             const result = await validateDesearchApiKey(key, fakeFetch);
+            if (key === "synthetic-missing-endpoint") {
+                assert.deepEqual(result, { ok: true });
+                continue;
+            }
             assert.equal(result.ok, false, key);
-            assert.match(result.message, /Could not verify/);
+            const rejected = ["synthetic-owner-a", "synthetic-owner-b", "synthetic-revoked"].includes(key);
+            assert.equal(result.reason, rejected ? "rejected" : "unavailable");
             assert.equal(result.message.includes(key), false);
         }
-        assert.equal(calls.length, 7);
-        assert.match(calls[0].url, /\/twitter\/trends\?woeid=1&count=1$/);
-        assert.equal(calls[0].authorization, "dt_ok");
-        assert.equal(warnings.length, 4);
-        const logged = warnings.join("\n");
-        assert.match(logged, /HTTP 402/);
-        assert.match(logged, /HTTP 200/);
-        assert.match(logged, /HTTP 500/);
-        assert.match(logged, /HTTP 429/);
-        for (const key of statuses.keys()) {
-            assert.equal(logged.includes(key), false, key);
-        }
-        assert.equal(logged.includes("echo"), false);
+        assert.deepEqual(calls, [...replies.keys()].flatMap((authorization) => [
+            { url: "https://api.example.test/desearch/auth/key-scope", authorization },
+            ...(authorization === "synthetic-missing-endpoint"
+                ? [{ url: "https://api.example.test/twitter/trends?woeid=1&count=1", authorization }]
+                : []),
+        ]));
+        assert.deepEqual(warnings, [422, 503, 302].map((status) =>
+            `Desearch API key check returned unexpected HTTP ${status}`));
     } finally {
         console.warn = originalWarn;
         restoreEnv("DESEARCH_API_BASE", previous);
@@ -2713,4 +2713,106 @@ test("/mcp refuses an access token saved into a sign-in that was already revoked
         });
         assert.equal((await callSearch(origin, token)).status, 401);
     });
+});
+
+test("legacy API validation after a 404 rejects credentials and fails closed on errors", async () => {
+    for (const [status, expected] of [[401, "rejected"], [403, "rejected"], [200, "unavailable"], [503, "unavailable"]]) {
+        const fetchImpl = async url => new Response("{}", {
+            status: String(url).endsWith("/key-scope") ? 404 : status,
+        });
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fetchImpl)).reason, expected);
+    }
+    const timeout = async () => { throw new DOMException("Timed out", "TimeoutError"); };
+    assert.equal((await validateDesearchApiKey("legacy-fixture", timeout)).reason, "unavailable");
+});
+
+test("key scope coalesces concurrent checks, separates keys and expires or invalidates decisions", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    const calls = [];
+    t.mock.method(Date, "now", () => now);
+    let now = 10000;
+    globalThis.fetch = async (_, request) => {
+        calls.push(request.headers.Authorization);
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        await Promise.all(Array.from({ length: 20 }, () => checkDesearchApiKey("cache-fixture-a")));
+        await checkDesearchApiKey("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-b");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b"]);
+        now += 30_000;
+        await checkDesearchApiKey("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-a");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b", "cache-fixture-a", "cache-fixture-a"]);
+    } finally {
+        invalidateKeyScope("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-b");
+        globalThis.fetch = previous;
+    }
+});
+
+test("hosted MCP budget credential is sent only to key-scope and never to its legacy fallback", async () => {
+    const previous = process.env.KEY_SCOPE_MCP_TOKEN;
+    process.env.KEY_SCOPE_MCP_TOKEN = "synthetic-budget-proof";
+    try {
+        const observed = [];
+        const fixtureFetch = async (url, request) => {
+            observed.push(request.headers["X-Key-Scope-MCP-Token"]);
+            return new Response("{}", { status: String(url).endsWith("/key-scope") ? 404 : 422 });
+        };
+        assert.deepEqual(await validateDesearchApiKey("legacy-fixture", fixtureFetch), { ok: true });
+        assert.deepEqual(observed, ["synthetic-budget-proof", undefined]);
+    } finally {
+        restoreEnv("KEY_SCOPE_MCP_TOKEN", previous);
+    }
+});
+
+test("required key authority disables legacy credential validation on 404", async () => {
+    const previous = process.env.RETENTION_AUTHORITY_REQUIRED;
+    process.env.RETENTION_AUTHORITY_REQUIRED = "1";
+    try {
+        let checks = 0;
+        const fixtureFetch = async url => {
+            checks++;
+            assert.ok(String(url).endsWith("/key-scope"));
+            return new Response("{}", { status: 404 });
+        };
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fixtureFetch)).reason, "unavailable");
+        assert.equal(checks, 1);
+    } finally {
+        restoreEnv("RETENTION_AUTHORITY_REQUIRED", previous);
+    }
+});
+
+test("the key-scope cache evicts expired entries before unexpired entries at capacity", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    let now = 10000;
+    const keys = Array.from({ length: 4095 }, (_, index) => "capacity-fixture-" + index);
+    let completeEarlierCheck;
+    const earlier = new Promise(resolve => { completeEarlierCheck = resolve; });
+    const fetched = [];
+    t.mock.method(Date, "now", () => now);
+    globalThis.fetch = async (_, request) => {
+        const key = request.headers.Authorization;
+        fetched.push(key);
+        if (key === "capacity-fixture-earlier") await earlier;
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        const earlierCheck = checkDesearchApiKey("capacity-fixture-earlier");
+        now++;
+        for (const key of keys) await checkDesearchApiKey(key);
+        completeEarlierCheck();
+        await earlierCheck;
+        now += 29_999;
+        await checkDesearchApiKey("capacity-fixture-overflow");
+        await checkDesearchApiKey(keys[0]);
+        assert.equal(fetched.filter(key => key === keys[0]).length, 1);
+    } finally {
+        globalThis.fetch = previous;
+        for (const key of [...keys, "capacity-fixture-earlier", "capacity-fixture-overflow"]) invalidateKeyScope(key);
+    }
 });

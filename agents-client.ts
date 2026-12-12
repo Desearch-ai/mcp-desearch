@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { fetch } from "undici";
 
 /**
  * Calls to the agents service: saved lists, connected accounts, campaigns and
  * replies. It is a separate service behind Desearch; the person's Desearch API
- * key is exchanged once for that service's key (the console's `agents-link`
- * function) and the exchange is kept in memory for a few minutes.
+ * key is exchanged through the console's `agents-link` function for each
+ * tool operation. The downstream key is kept only within that operation.
  *
  * Off until both URLs are set, so a server without them registers no agent
  * tools.
@@ -64,9 +65,6 @@ export type FetchLike = (
     }
 ) => Promise<{ status: number; text(): Promise<string> }>;
 
-// One minute, so turning Agents off in the console reaches the agent tools within a minute.
-const LINK_TTL_MS = 60 * 1000;
-const LINK_CACHE_MAX = 1000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 function httpsUrl(raw: string | undefined): string | null {
@@ -125,6 +123,8 @@ export interface AgentsLink {
 }
 
 export interface AgentsClient {
+    /** Start a fresh Console exchange and reuse it only within this tool operation. */
+    withOperation?<T>(run: () => Promise<T>): Promise<T>;
     workspaceId(): Promise<string>;
     /** Returns the `data` of the service's `{ data, meta }` envelope. */
     get(path: string, query?: Record<string, QueryValue>): Promise<unknown>;
@@ -140,29 +140,8 @@ export interface AgentsClient {
     page(path: string, query?: Record<string, QueryValue>): Promise<{ items: unknown[]; total: number | null }>;
 }
 
-interface CachedLink {
-    link: AgentsLink;
-    expiresAt: number;
-}
-
-const linkCache = new Map<string, CachedLink>();
-
-export function resetAgentsLinkCacheForTests(): void {
-    linkCache.clear();
-}
-
-function cacheKey(desearchApiKey: string, config: AgentsConfig): string {
-    return createHash("sha256").update(`${config.linkUrl}\n${desearchApiKey}`).digest("hex");
-}
-
-function remember(key: string, link: AgentsLink): void {
-    if (linkCache.size >= LINK_CACHE_MAX) {
-        const oldest = linkCache.keys().next().value;
-        if (oldest !== undefined) {
-            linkCache.delete(oldest);
-        }
-    }
-    linkCache.set(key, { link, expiresAt: Date.now() + LINK_TTL_MS });
+interface ToolOperation {
+    link?: Promise<AgentsLink>;
 }
 
 function parseJson(text: string): Record<string, unknown> | null {
@@ -197,7 +176,7 @@ export function createAgentsClient(
     config: AgentsConfig,
     fetchImpl: FetchLike = fetch as unknown as FetchLike
 ): AgentsClient {
-    const key = cacheKey(desearchApiKey, config);
+    const activeOperation = new AsyncLocalStorage<ToolOperation>();
 
     async function send(url: string, method: string, headers: Record<string, string>, body?: string) {
         const controller = new AbortController();
@@ -219,11 +198,7 @@ export function createAgentsClient(
         }
     }
 
-    async function link(refresh: boolean): Promise<AgentsLink> {
-        const cached = linkCache.get(key);
-        if (!refresh && cached && cached.expiresAt > Date.now()) {
-            return cached.link;
-        }
+    async function exchangeLink(refresh: boolean): Promise<AgentsLink> {
         const { status, json } = await send(
             config.linkUrl,
             "POST",
@@ -235,12 +210,9 @@ export function createAgentsClient(
             const workspaceId = typeof json.workspace_id === "string" ? json.workspace_id : "";
             const organizationId = typeof json.organization_id === "string" ? json.organization_id : "";
             if (apiKey && workspaceId) {
-                const made = { apiKey, workspaceId, organizationId };
-                remember(key, made);
-                return made;
+                return { apiKey, workspaceId, organizationId };
             }
         }
-        linkCache.delete(key);
         const error = json?.error && typeof json.error === "object" ? (json.error as Record<string, unknown>) : null;
         const code = typeof json?.error === "string" ? json.error : typeof error?.code === "string" ? error.code : "";
         if (AGENTS_OFF_CODES.has(code)) {
@@ -269,6 +241,15 @@ export function createAgentsClient(
             throw new AgentsError("no_company", "This Desearch account is not set up yet. Open the Desearch console once, then try again.", 409);
         }
         throw new AgentsError("unavailable", UNAVAILABLE, 503);
+    }
+
+    function link(refresh: boolean): Promise<AgentsLink> {
+        const operation = activeOperation.getStore();
+        if (!operation) return exchangeLink(refresh);
+        if (refresh || !operation.link) {
+            operation.link = exchangeLink(refresh);
+        }
+        return operation.link;
     }
 
     /** Turns a refusal into words for the person. Text from a 5xx is never passed on. */
@@ -328,14 +309,15 @@ export function createAgentsClient(
         }
         const refused = refusal(result.status, result.json);
         if (refused.code === AGENTS_OFF_CODE) {
-            // The service passed on the console's Agents switch: the kept key is dropped at once, so the next
-            // call asks the console again instead of using it for up to a minute (review B8 I2).
-            linkCache.delete(key);
+            // Drop the operation's exchange when the service passes on the console's refusal.
+            const operation = activeOperation.getStore();
+            if (operation) delete operation.link;
         }
         throw refused;
     }
 
     return {
+        withOperation: (run) => activeOperation.run({}, run),
         async workspaceId() {
             return (await link(false)).workspaceId;
         },

@@ -4,7 +4,8 @@
  *
  * These are Desearch's own list prices: the Console `pricing` table, the rows
  * the API bills with (checked on dev and against the public pricing page on
- * 2026-12-01). X posts are $0.15 per 1,000 posts returned; `POST /search`
+ * 2026-12-01). X REST list pricing is $0.15 per 1,000 posts, trends,
+ * or unique retweeters, depending on the tool. `POST /search`
  * (search-api, agent-signals) $0.30 per 1,000 results, at least 10 and at
  * most 20 billed a call; `/web` $0.001 a search; a page read (fetch, extract,
  * web-crawl) $0.0005, or $0.0015 when it needs JavaScript; Threads and Reddit
@@ -29,8 +30,9 @@ export interface SearchPrice {
 /** Dollars without float noise (0.0029999999999999996 is 0.003). */
 export const usd6 = (value: number): number => Math.round(value * 1e6) / 1e6;
 
-/** X: $0.15 per 1,000 posts returned. */
-export const X_POST_USD = 0.00015;
+const X_UNIT_USD = 0.00015;
+export const X_POST_RATE = "$0.15 per 1,000 posts";
+export const X_RETURNED_USER_RATE = "$0.15 per 1,000 unique users returned";
 /** search-api: $0.30 per 1,000 results, 10 to 20 billed a call. */
 export const SEARCH_RESULT_USD = 0.0003;
 export const SEARCH_MIN_BILLED = 10;
@@ -61,10 +63,16 @@ export function upTo(count: number, perCall: number, one = "search", many = "sea
 
 export const SEARCH_PRICES: readonly SearchPrice[] = [
     {
-        tools: ["x-search", "x-posts-by-user", "x-user-replies", "x-post-replies", "x-user-posts", "x-post-retweeters"],
-        price: "$0.15 per 1,000 posts returned",
-        per_call_usd: usd6(X_POST_USD * 20),
-        per_call: `up to ${priceUsd(X_POST_USD * 20)} a call of 20 posts (${priceUsd(X_POST_USD * 100)} with count 100)`,
+        tools: ["x-search", "x-posts-by-user", "x-user-replies", "x-post-replies"],
+        price: X_POST_RATE,
+        per_call_usd: usd6(X_UNIT_USD * 20),
+        per_call: `${priceUsd(X_UNIT_USD * 20)}/20 posts`,
+    },
+    {
+        tools: ["x-user-posts", "x-post-retweeters"],
+        price: "$0.15 per 1,000 timeline posts or unique retweeters",
+        per_call_usd: usd6(X_UNIT_USD * 60),
+        per_call: `${priceUsd(X_UNIT_USD * 60)}/60 posts, ${priceUsd(X_UNIT_USD * 20)}/20 users`,
     },
     {
         tools: ["search-api"],

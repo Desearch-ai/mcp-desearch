@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 // test files mock https://api.desearch.ai for the same tools.
 const STAGING = "https://api-staging.example.test";
 process.env.DESEARCH_API_BASE = `${STAGING}/`;
-const { createDesearchMcpServer } = await import("../build/server.js");
+const { createDesearchMcpServer } = await import("./helpers/standard-server.mjs");
 
 function textOf(result) {
     assert.equal(result.content[0].type, "text");

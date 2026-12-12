@@ -8,6 +8,7 @@ import {
     numberOf,
     objectOf,
     stringOf,
+    taskSettlement,
     unverifiedCriteria,
     type PeopleApiResponse,
     type PeopleControlAction,
@@ -116,7 +117,7 @@ export function companyClientFor(call: DesearchApi): CompanyClient {
     const start = (path: string, body: Record<string, unknown>, idempotencyKey?: string) =>
         call("POST", path, {
             body,
-            headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+            idempotencyKey,
         });
 
     return {
@@ -557,7 +558,7 @@ export async function readCompanyStatus(
     args: { task_id: string; cursor?: string; limit?: number; include_companies?: boolean }
 ): Promise<Record<string, unknown>> {
     const task = await client.getTask(args.task_id);
-    const summary = compactCompanyTask(task, { progress: true });
+    const summary: Record<string, unknown> = { ...compactCompanyTask(task, { progress: true }), settlement: taskSettlement(task) };
     const status = typeof summary.status === "string" ? summary.status : undefined;
     if (args.include_companies === false) {
         // No companies at all: progress.review lists companies too (held for review, up to the

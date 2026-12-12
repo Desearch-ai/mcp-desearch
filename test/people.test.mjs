@@ -3,7 +3,7 @@ import test from "node:test";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { PEOPLE_SEARCH_FILTERS, compactPerson, peopleSearchBody, unverifiedCriteria } from "../build/people.js";
 
 const API = "https://api.desearch.ai";
@@ -669,6 +669,14 @@ test("people-search-status returns the task and a compact page of people", async
             result_count: 2,
             progress: { round: 1, candidates_processed: 12, qualified: 2 },
             reserved_cost_usd: 0.5,
+            settlement: {
+                task_id: TASK_ID,
+                state: "pending",
+                reserved_cost_usd: 0.5,
+                final_cost_usd: null,
+                refunded_usd: null,
+                settled_at: null,
+            },
             created_at: "2026-10-17T10:00:00Z",
             people: [
                 TIKTOK_COMPACT,

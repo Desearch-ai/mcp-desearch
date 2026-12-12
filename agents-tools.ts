@@ -387,10 +387,9 @@ const toolCallWatch = new AsyncLocalStorage<ToolCallWatch>();
 
 /**
  * Agents off (the console's Agents switch, or the service passing on that refusal) is one plain answer for every
- * agent tool (review B8 I2). Before a tool runs it is asked whether Agents is on (free while the account's link is
- * kept; asked of the console again once a refusal dropped it). And when a call inside the tool meets the refusal
- * before anything was written, the tool's own answer is replaced by it: no tool says something else, or goes on
- * with what it could still read. Other failures are left to each tool.
+ * agent tool (review B8 I2). Before a tool runs, Console authorizes the current key and the tool may share
+ * that exchange with its own follow-up calls. A refused exchange stops the tool. If the service later
+ * reports Agents off before any write succeeds, that refusal replaces the tool's answer.
  */
 function guardAgentsOff(register: RegisterAgentTool, raw: AgentsClient): { register: RegisterAgentTool; client: AgentsClient } {
     const watched = (promise: Promise<unknown>, write: boolean): Promise<unknown> =>
@@ -422,13 +421,16 @@ function guardAgentsOff(register: RegisterAgentTool, raw: AgentsClient): { regis
             inputSchema,
             (args) => {
                 const watch: ToolCallWatch = { off: null, wrote: false };
-                return toolCallWatch.run(watch, async () => {
+                const run = () => toolCallWatch.run(watch, async () => {
                     if (typeof raw.workspaceId === "function") {
-                        const off = await client.workspaceId().then(
-                            () => null,
-                            (error: unknown) => (isAgentsOff(error) ? error : null)
-                        );
-                        if (off) return agentsOff(off);
+                        try {
+                            await client.workspaceId();
+                        } catch (error) {
+                            if (isAgentsOff(error)) return agentsOff(error);
+                            if (error instanceof AgentsError) {
+                                return refuse(sayLine(error.message));
+                            }
+                        }
                     }
                     try {
                         const result = await handler(args);
@@ -438,6 +440,7 @@ function guardAgentsOff(register: RegisterAgentTool, raw: AgentsClient): { regis
                         throw error;
                     }
                 });
+                return raw.withOperation ? raw.withOperation(run) : run();
             },
             annotations
         );

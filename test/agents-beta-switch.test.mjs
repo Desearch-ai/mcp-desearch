@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { AgentsError, createAgentsClient, resetAgentsLinkCacheForTests } from "../build/agents-client.js";
+import { AgentsError, createAgentsClient } from "../build/agents-client.js";
 import { AGENTS_BETA_LINE, AGENT_TOOL_NAMES, registerAgentTools } from "../build/agents-tools.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 // Agents ships as Beta, behind the console's Agents switch (release plan v3, section 2).
 
@@ -36,7 +36,6 @@ function agentTools(client) {
 
 /** An agents client whose console link answers `answer` (status and JSON body). */
 function linkAnswering(answer) {
-    resetAgentsLinkCacheForTests();
     const fetchImpl = async () => ({ status: answer.status, text: async () => JSON.stringify(answer.body) });
     return createAgentsClient("dsr_key", CONFIG, fetchImpl);
 }
@@ -103,11 +102,9 @@ test("the console's Agents switch: agents-link's 403 agents_unavailable is said 
         assert.equal(error.code, "sign_in_required");
         return true;
     });
-    resetAgentsLinkCacheForTests();
 });
 
 test("the switch's refusal from the agents service (agents-fund's agents_unavailable passed on) is said without a code", async () => {
-    resetAgentsLinkCacheForTests();
     const answers = [
         { status: 200, body: { linked: true, organization_id: "org-1", workspace_id: "ws-1", api_key: "engine-key" } },
         { status: 403, body: { error: { code: "agents_unavailable", message: "Raw text from the service" } } },
@@ -122,7 +119,6 @@ test("the switch's refusal from the agents service (agents-fund's agents_unavail
         assert.equal(error.message, "Desearch Agents isn't available right now.");
         return true;
     });
-    resetAgentsLinkCacheForTests();
 });
 
 test("with Agents off, every agent tool says so first, word for word, and does nothing", async () => {
@@ -218,7 +214,6 @@ test("Agents turned off between the link and a call: the service's refusal is th
 });
 
 test("the service's agents_unavailable drops the kept link at once, so the next call asks the console (B8 I2)", async () => {
-    resetAgentsLinkCacheForTests();
     const asked = [];
     const answers = {
         link: [
@@ -238,19 +233,19 @@ test("the service's agents_unavailable drops the kept link at once, so the next 
         return { status: answer.status, text: async () => JSON.stringify(answer.body) };
     };
     const client = createAgentsClient("dsr_key", CONFIG, fetchImpl);
-    assert.deepEqual(await client.get("/agents"), { ok: true });
-    await assert.rejects(client.post("/conversations/c/messages", { body: "Thanks!" }), (error) => {
-        assert.equal(error.code, "agents_unavailable");
-        assert.equal(error.message, "Desearch Agents isn't available right now.");
-        return true;
-    });
-    // Within the minute the link would have been kept: the console is asked again, and says off.
-    await assert.rejects(client.workspaceId(), (error) => {
-        assert.equal(error.code, "agents_unavailable");
-        return true;
+    await client.withOperation(async () => {
+        assert.deepEqual(await client.get("/agents"), { ok: true });
+        await assert.rejects(client.post("/conversations/c/messages", { body: "Thanks!" }), (error) => {
+            assert.equal(error.code, "agents_unavailable");
+            assert.equal(error.message, "Desearch Agents isn't available right now.");
+            return true;
+        });
+        await assert.rejects(client.workspaceId(), (error) => {
+            assert.equal(error.code, "agents_unavailable");
+            return true;
+        });
     });
     assert.deepEqual(asked, ["link", "engine", "engine", "link"]);
-    resetAgentsLinkCacheForTests();
 });
 
 test("D4: while the service's /domains routes answer not_available, nothing offers to buy a domain or mailboxes", async () => {
@@ -297,4 +292,39 @@ test("D4: while the service's /domains routes answer not_available, nothing offe
     assert.equal(onValue.what_you_pay.some((line) => line.startsWith("Domains and mailboxes")), true);
     const onCheck = await on["agent-channel-check"]({ channel: "email", email_provider: "gmail" });
     assert.match(all(onCheck), /agent-domains-search/);
+});
+
+test("a new Agents tool call rechecks Console after acceptance, including link-only tools", async () => {
+    const key = "synthetic-revocable-key";
+    let status = 200;
+    const calls = [];
+    const client = createAgentsClient(key, CONFIG, async (url, init) => {
+        calls.push({ url, auth: init.headers.Authorization });
+        if (url === CONFIG.linkUrl) {
+            return {
+                status,
+                text: async () => JSON.stringify(status === 200
+                    ? { workspace_id: "shared-workspace", api_key: "synthetic-engine-key" }
+                    : { error: status === 401 ? "unauthorized" : "sign_in_required" }),
+            };
+        }
+        throw new Error("link-only or denied tool reached the engine");
+    });
+    const handlers = agentTools(client);
+
+    const accepted = await handlers["agent-import-link"]({});
+    assert.equal(accepted.isError, undefined);
+    assert.ok(all(accepted).includes(CONFIG.importPageUrl));
+
+    status = 401;
+    const revoked = await handlers["agent-import-link"]({});
+    assert.equal(revoked.isError, true);
+    assert.match(all(revoked), /could not verify/i);
+    assert.equal(all(revoked).includes(CONFIG.importPageUrl), false);
+
+    status = 403;
+    const refused = await handlers["agent-connect-link"]({ channel: "email" });
+    assert.equal(refused.isError, true);
+    assert.match(all(refused), /need the Desearch sign-in/);
+    assert.deepEqual(calls, Array.from({ length: 3 }, () => ({ url: CONFIG.linkUrl, auth: `Bearer ${key}` })));
 });

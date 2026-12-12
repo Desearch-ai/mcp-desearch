@@ -3,7 +3,7 @@ import test from "node:test";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { recordCost, recordCostHeaders, withCostMeter } from "../build/cost-meta.js";
 
 // Every billed tool result carries the API's X-Desearch-Cost-Usd / X-Desearch-Usage-Count
@@ -205,4 +205,71 @@ test("withCostMeter sums several billed responses in one call and ignores bad he
 
     // Outside a tool call there is no meter: recording is a no-op.
     recordCost(1, 1);
+});
+
+test("task status exposes settlement separately from repeated free polls", async () => {
+    await withServer(async (client, mock) => {
+        const taskId = "3f1c2b9e-8d4a-4c1e-9b7a-2e5f6a7b8c9d";
+        const time = "2026-12-10T15:00:00+00:00";
+        const cases = [
+            {
+                product: "people", tool: "people-search-status", args: { include_people: false },
+                task: { platform: "linkedin", status: "queued", reserved_cost_usd: 0.10, final_cost_usd: null },
+                settlement: { state: "pending", reserved_cost_usd: 0.10, final_cost_usd: null, refunded_usd: null, settled_at: null },
+            },
+            {
+                product: "people", tool: "people-search-status", args: { include_people: false },
+                task: { platform: "linkedin", status: "completed", reserved_cost_usd: 0.10, final_cost_usd: 0, refunded_usd: 0.10, settled_at: time },
+                settlement: { state: "settled", reserved_cost_usd: 0.10, final_cost_usd: 0, refunded_usd: 0.10, settled_at: time },
+            },
+            {
+                product: "companies", tool: "company-search-status", args: { include_companies: false },
+                task: { search_type: "company_enrich", status: "partial", reserved_cost_usd: 0.15, final_cost_usd: 0.05, refunded_usd: 0.10, settled_at: time },
+                settlement: { state: "settled", reserved_cost_usd: 0.15, final_cost_usd: 0.05, refunded_usd: 0.10, settled_at: time },
+                nested: true,
+            },
+            {
+                product: "companies", tool: "company-search-status", args: { include_companies: false },
+                task: { search_type: "company", status: "completed", final_cost_usd: 0, settled_at: time },
+                settlement: { state: "settled", reserved_cost_usd: null, final_cost_usd: 0, refunded_usd: null, settled_at: time },
+                nested: true,
+            },
+        ];
+
+        for (const { product, tool, args, task, settlement, nested } of cases) {
+            const path = `/desearch/${product}/tasks/${taskId}`;
+            const expectedSettlement = { task_id: taskId, ...settlement };
+            const body = { task_id: taskId, ...task, ...(nested ? { settlement: expectedSettlement } : {}) };
+            for (let poll = 0; poll < 2; poll += 1) {
+                mock.reply(path, 200, body);
+                const result = await client.callTool({ name: tool, arguments: { task_id: taskId, ...args } });
+                assert.equal(result.isError, undefined);
+                const presented = JSON.parse(result.content[0].text);
+                assert.equal(presented.task_id, taskId);
+                assert.equal(presented.reserved_cost_usd, task.reserved_cost_usd);
+                assert.equal(presented.final_cost_usd, task.final_cost_usd ?? undefined);
+                assert.deepEqual(presented.settlement, expectedSettlement);
+                assert.deepEqual(result.structuredContent, presented);
+                assert.equal(result._meta?.cost_usd, undefined);
+                assert.equal(result.content.length, 1);
+            }
+        }
+
+        assert.equal(mock.seen.length, cases.length * 2);
+        assert.ok(mock.seen.every(({ method }) => method === "GET"));
+    });
+});
+
+test("company-enrich describes the start charge as a reservation", async () => {
+    await withServer(async (client, mock) => {
+        mock.reply("/desearch/companies/enrich", 202, {
+            task_id: "3f1c2b9e-8d4a-4c1e-9b7a-2e5f6a7b8c9d",
+            status: "queued",
+            reserved_cost_usd: 0.05,
+        }, costHeaders(0.05, 1));
+        const result = await client.callTool({ name: "company-enrich", arguments: { domains: ["example.com"] } });
+        assert.equal(result.isError, undefined);
+        assert.deepEqual(result._meta, { cost_usd: 0.05, usage_count: 1 });
+        assert.match(result.content[1].text, /held from the Desearch balance/);
+    });
 });

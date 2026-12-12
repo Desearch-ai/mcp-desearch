@@ -3,7 +3,7 @@ import test from "node:test";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 const API = "https://api.desearch.ai";
 
@@ -110,6 +110,29 @@ test("balance refuses unknown arguments without calling the API", async () => {
     });
 });
 
+test("balance forwards an isolated credential as-is and leaves admission to the API", async () => {
+    const credential = "dsr_synthetic_isolated";
+    await withServer(async (client, mock) => {
+        mock.reply(200, { balance_usd: 12.5, currency: "USD" });
+        mock.reply(403, { detail: "API key scope is not permitted on this endpoint." });
+        mock.reply(401, { detail: "Invalid API key" });
+
+        const balance = await client.callTool({ name: "balance", arguments: {} });
+        assert.deepEqual(JSON.parse(textOf(balance)), { balance_usd: 12.5, currency: "USD" });
+        for (const status of [403, 401]) {
+            const result = await client.callTool({ name: "balance", arguments: {} });
+            assert.equal(result.isError, true);
+            assert.match(textOf(result), new RegExp(`HTTP ${status}`));
+        }
+
+        assert.equal(mock.seen.length, 3);
+        for (const request of mock.seen) {
+            assert.equal(request.path, "/desearch/balance");
+            assert.equal(header(request.headers, "authorization"), credential);
+        }
+    }, credential);
+});
+
 test("balance without an API key asks for one and calls nothing", async () => {
     await withServer(async (client, mock) => {
         const result = await client.callTool({ name: "balance", arguments: {} });
@@ -132,6 +155,7 @@ test("balance is listed as a free read-only lookup with no input fields", async 
         assert.equal(tool.annotations.destructiveHint, false);
         assert.equal(tool.annotations.openWorldHint, true);
         assert.match(tool.description, /Free/);
+        assert.match(tool.description, /account-wide and admitted isolated keys/);
         assert.match(tool.description, /HTTP 402: Insufficient balance/);
     });
 });

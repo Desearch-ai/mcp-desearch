@@ -468,8 +468,7 @@ async function handleKeySave(ctx: SignedContext): Promise<Response> {
     }
     const check = await validateDesearchApiKey(apiKey, http());
     if (!check.ok) {
-        // The validator's two failure texts: a rejected key, or a check that could not run.
-        return /rejected/i.test(check.message)
+        return check.reason === "rejected"
             ? json(400, { error: "invalid_key", message: check.message })
             : json(503, { error: "key_check_unavailable", message: check.message });
     }

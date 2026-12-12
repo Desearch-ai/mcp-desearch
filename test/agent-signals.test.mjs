@@ -18,7 +18,7 @@ import {
     sinceDate,
 } from "../build/agent-signals.js";
 import { registerAgentTools, signalsReport } from "../build/agents-tools.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { data } from "./result-data.mjs";
 
 // Buying signals: which accounts raised money, are hiring, or got a new leader,
