@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 
 // Clients and directory listings read the JSON Schemas that tools/list publishes.
 // These are the places where zod 4's own JSON Schema output differs from what this
@@ -89,6 +89,79 @@ test("IDs and whole numbers are accepted as before zod 4", async () => {
         });
         assert.equal(float.isError, true);
         assert.match(float.content[0].text, /Expected integer, received float/);
+    } finally {
+        await client.close();
+        await server.close();
+    }
+});
+
+test("agent tools publish the same JSON Schema keywords as before zod 4", async () => {
+    const server = createDesearchMcpServer("test-key", {}, undefined, undefined, undefined, {});
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "schema-shape", version: "0.0.1" });
+    try {
+        await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+        const tools = JSON.parse(JSON.stringify((await client.listTools()).tools));
+        const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema]));
+        assert.ok(byName["agent-start"], "the agent tools are on");
+
+        // Every object with named keys, at any depth, says additionalProperties: false.
+        const visit = (schema, path) => {
+            if (!schema || typeof schema !== "object") return;
+            if (schema.type === "object" && Object.keys(schema.properties ?? {}).length > 0) {
+                assert.equal(schema.additionalProperties, false, `${path} additionalProperties`);
+            }
+            for (const [key, value] of Object.entries(schema)) visit(value, `${path}.${key}`);
+        };
+        for (const [name, schema] of Object.entries(byName)) {
+            visit(schema, name);
+            assert.equal(JSON.stringify(schema).includes("9007199254740991"), false, `${name} safe-integer bound`);
+        }
+        const { description, ...limit } = byName["agent-leads"].properties.limit;
+        assert.match(description, /Default 10/);
+        assert.deepEqual(limit, { type: "integer", minimum: 1, default: 10 });
+        const { description: _, ...recipient } = byName["agent-digest"].properties.recipient_email;
+        assert.deepEqual(recipient, { type: "string", format: "email", maxLength: 320 });
+        assert.equal(byName["agent-campaigns"].additionalProperties, undefined);
+    } finally {
+        await client.close();
+        await server.close();
+    }
+});
+
+test("a refused input is an error that names the argument; a valid one reaches the API", async () => {
+    const calls = [];
+    const people = new Proxy(
+        {},
+        { get: (_target, name) => (name === "then" ? undefined : async (...args) => (calls.push([name, args]), {})) }
+    );
+    const server = createDesearchMcpServer("test-key", {}, people, people, people);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "schema-shape", version: "0.0.1" });
+    try {
+        await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+        const refused = [
+            ["company-enrich", {}, /domains/],
+            ["company-enrich", { domains: "example.com" }, /expected array, received string.*domains/s],
+            ["company-enrich", { domains: Array(201).fill("example.com") }, /Too big.*<=200 items.*domains/s],
+            // The limit is checked before the items, so items that are wrong too add no errors of their own.
+            ["company-enrich", { domains: Array(201).fill({}) }, /Too big.*<=200 items.*domains/s],
+            ["monitor-create", {}, /query/],
+            ["monitor-create", { query: 5 }, /expected string, received number.*query/s],
+            ["monitor-create", { query: "acme", criteria: Array(6).fill("Is it news?") }, /Too big.*<=5 items.*criteria/s],
+        ];
+        for (const [name, args, message] of refused) {
+            const result = await client.callTool({ name, arguments: args });
+            const label = `${name} ${JSON.stringify(args).slice(0, 60)}`;
+            assert.equal(result.isError, true, label);
+            assert.match(result.content[0].text, /Input validation error: Invalid arguments for tool/, label);
+            assert.match(result.content[0].text, message, label);
+            assert.ok(result.content[0].text.length < 400, `${label} is short`);
+        }
+        assert.equal(calls.length, 0, "a refused call does not reach the API");
+        await client.callTool({ name: "company-enrich", arguments: { domains: Array(200).fill("example.com") } });
+        await client.callTool({ name: "monitor-create", arguments: { query: "acme", criteria: ["Is it news?"] } });
+        assert.equal(calls.length, 2);
     } finally {
         await client.close();
         await server.close();

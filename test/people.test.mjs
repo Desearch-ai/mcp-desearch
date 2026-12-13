@@ -3,7 +3,7 @@ import test from "node:test";
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDesearchMcpServer } from "../build/server.js";
+import { createDesearchMcpServer } from "./helpers/standard-server.mjs";
 import { PEOPLE_SEARCH_FILTERS, compactPerson, peopleSearchBody, unverifiedCriteria } from "../build/people.js";
 
 const API = "https://api.desearch.ai";
@@ -357,17 +357,141 @@ test("people-search request bodies match the API models", () => {
         }
     );
     assert.throws(
-        () => peopleSearchBody({ platform: "tiktok", query: "Skincare", countries: ["US"], verified_only: true }),
-        /^Error: verified_only, countries do not apply to tiktok\. tiktok filters: min_followers, max_followers, require_contact, keywords, exclude_keywords\. Nothing was charged\.$/
+        () => peopleSearchBody({ platform: "tiktok", query: "Skincare", active_within_days: 30, verified_only: true }),
+        /^Error: verified_only, active_within_days do not apply to tiktok\. tiktok filters: min_followers, max_followers, require_contact, countries, min_engagement_rate, keywords, exclude_keywords\. Nothing was charged\.$/
     );
     // Filter lists from XProfileSearchFilters, YouTubeCreatorSearchFilters,
     // LinkedInProfileSearchFilters, TikTokCreatorSearchFilters.
     assert.deepEqual(PEOPLE_SEARCH_FILTERS, {
-        x: ["min_followers", "max_followers", "verified_only", "countries", "keywords", "exclude_keywords"],
+        x: ["min_followers", "max_followers", "verified_only", "active_within_days", "countries", "keywords", "exclude_keywords"],
         youtube: ["min_subscribers", "max_subscribers", "countries", "require_contact", "keywords", "exclude_keywords"],
         linkedin: ["min_followers", "max_followers", "countries", "keywords", "exclude_keywords"],
-        tiktok: ["min_followers", "max_followers", "require_contact", "keywords", "exclude_keywords"],
+        tiktok: [
+            "min_followers",
+            "max_followers",
+            "require_contact",
+            "countries",
+            "min_engagement_rate",
+            "keywords",
+            "exclude_keywords",
+        ],
     });
+});
+
+test("people-search sends max_cost_usd, X active_within_days, and TikTok min_engagement_rate and countries", async () => {
+    await withServer(async (client, mock) => {
+        mock.reply("POST", "/desearch/people/search/x", 202, { ...TASK, platform: "x", status: "queued" });
+        mock.reply("POST", "/desearch/people/search/tiktok", 202, { ...TASK, status: "queued" });
+
+        const x = await client.callTool({
+            name: "people-search",
+            arguments: {
+                platform: "x",
+                query: "Indie hackers building in public",
+                count: 25,
+                max_cost_usd: 2,
+                active_within_days: 30,
+                min_followers: 200,
+            },
+        });
+        assert.equal(x.isError, undefined, textOf(x));
+        const tiktok = await client.callTool({
+            name: "people-search",
+            arguments: {
+                platform: "tiktok",
+                query: "Georgian beauty creators",
+                countries: ["GE"],
+                min_followers: 5000,
+                min_engagement_rate: 0.01,
+            },
+        });
+        assert.equal(tiktok.isError, undefined, textOf(tiktok));
+
+        // The bodies of XProfileSearchRequest and the TikTok example in desearch-public-api model/people.py.
+        assert.deepEqual(
+            mock.seen.map((sent) => [sent.path, sent.body]),
+            [
+                [
+                    "/desearch/people/search/x",
+                    {
+                        query: "Indie hackers building in public",
+                        count: 25,
+                        max_cost_usd: 2,
+                        filters: { min_followers: 200, active_within_days: 30 },
+                    },
+                ],
+                [
+                    "/desearch/people/search/tiktok",
+                    {
+                        query: "Georgian beauty creators",
+                        filters: { min_followers: 5000, countries: ["GE"], min_engagement_rate: 0.01 },
+                    },
+                ],
+            ]
+        );
+    });
+});
+
+test("people-search refuses the new arguments out of range or on the wrong platform, before any request", async () => {
+    await withServer(async (client, mock) => {
+        const wrongPlatform = await client.callTool({
+            name: "people-search",
+            arguments: { platform: "linkedin", query: "Fintech founders", min_engagement_rate: 0.02, active_within_days: 7 },
+        });
+        assert.equal(wrongPlatform.isError, true);
+        assert.match(textOf(wrongPlatform), /^People Search error: active_within_days, min_engagement_rate do not apply to linkedin\./);
+        assert.match(textOf(wrongPlatform), /Nothing was charged\.$/);
+
+        for (const args of [
+            { platform: "x", query: "Indie hackers", max_cost_usd: 0 },
+            { platform: "x", query: "Indie hackers", max_cost_usd: 100.5 },
+            { platform: "x", query: "Indie hackers", active_within_days: 0 },
+            { platform: "x", query: "Indie hackers", active_within_days: 366 },
+            { platform: "x", query: "Indie hackers", active_within_days: 1.5 },
+            { platform: "tiktok", query: "Skincare creators", min_engagement_rate: 1.5 },
+            { platform: "tiktok", query: "Skincare creators", min_engagement_rate: -0.1 },
+        ]) {
+            const rejected = await client.callTool({ name: "people-search", arguments: args });
+            assert.equal(rejected.isError, true, JSON.stringify(args));
+            assert.match(textOf(rejected), /Input validation error/, JSON.stringify(args));
+        }
+        assert.equal(mock.seen.length, 0);
+    });
+});
+
+test("people-search schema: the budget and the new filters are described, with their ranges", async () => {
+    await withServer(async (client) => {
+        const { tools } = await client.listTools();
+        const tool = tools.find((t) => t.name === "people-search");
+        const props = tool.inputSchema.properties;
+        assert.equal(props.max_cost_usd.type, "number");
+        assert.equal(props.max_cost_usd.maximum, 100);
+        assert.match(props.max_cost_usd.description, /only when the user agreed/);
+        assert.equal(props.active_within_days.type, "integer");
+        assert.equal(props.active_within_days.minimum, 1);
+        assert.equal(props.active_within_days.maximum, 365);
+        assert.equal(props.min_engagement_rate.minimum, 0);
+        assert.equal(props.min_engagement_rate.maximum, 1);
+        assert.match(props.countries.description, /x, youtube, linkedin, tiktok\./);
+        assert.match(tool.description, /Search budget: with max_cost_usd/);
+        assert.match(tool.description, /x: min_followers, max_followers, verified_only, active_within_days, countries/);
+        assert.match(tool.description, /tiktok: min_followers, max_followers, require_contact, countries, min_engagement_rate/);
+    });
+});
+
+test("compactPerson keeps what the activity and engagement filters read", () => {
+    const person = compactPerson({
+        id: "x:builder",
+        platform: "x",
+        handle: "builder",
+        metrics: { followers: 1200, engagement_rate: 0.031 },
+        attributes: { last_post_at: "2026-12-05T09:00:00Z" },
+    });
+    assert.equal(person.engagement_rate, 0.031);
+    assert.equal(person.last_post_at, "2026-12-05T09:00:00Z");
+    const plain = compactPerson({ id: "x:quiet", platform: "x", handle: "quiet", metrics: { followers: 3 } });
+    assert.equal(Object.hasOwn(plain, "engagement_rate"), false);
+    assert.equal(Object.hasOwn(plain, "last_post_at"), false);
 });
 
 test("people-search marks a repeated idempotency_key as the first task, not a new charge", async () => {
@@ -545,6 +669,14 @@ test("people-search-status returns the task and a compact page of people", async
             result_count: 2,
             progress: { round: 1, candidates_processed: 12, qualified: 2 },
             reserved_cost_usd: 0.5,
+            settlement: {
+                task_id: TASK_ID,
+                state: "pending",
+                reserved_cost_usd: 0.5,
+                final_cost_usd: null,
+                refunded_usd: null,
+                settled_at: null,
+            },
             created_at: "2026-10-17T10:00:00Z",
             people: [
                 TIKTOK_COMPACT,

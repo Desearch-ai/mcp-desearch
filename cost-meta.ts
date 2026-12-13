@@ -57,6 +57,22 @@ export function recordCostHeaders(headers: { get(name: string): string | null })
     recordCost(headerNumber(headers.get("x-desearch-cost-usd")), headerNumber(headers.get("x-desearch-usage-count")));
 }
 
+/**
+ * One API response's cost: its headers, or, when they carry none (or 0) but the body says what the call
+ * cost (`cost_usd`, `usage_count`), the body. Dev's `POST /search` answers with no cost headers, so
+ * agent-signals printed "Cost of this call: $0.0000" under a $0.045 charge.
+ */
+export function recordResponseCost(headers: { get(name: string): string | null }, body: unknown): void {
+    const headerCost = headerNumber(headers.get("x-desearch-cost-usd"));
+    const fields = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const bodyCost = typeof fields.cost_usd === "number" && Number.isFinite(fields.cost_usd) ? fields.cost_usd : undefined;
+    if ((headerCost === undefined || headerCost === 0) && bodyCost !== undefined && bodyCost > 0) {
+        recordCost(bodyCost, typeof fields.usage_count === "number" ? fields.usage_count : undefined);
+        return;
+    }
+    recordCostHeaders(headers);
+}
+
 /** Run one tool call with its own meter; returns the result and what the call's API responses reported. */
 export async function withCostMeter<T>(run: () => Promise<T>): Promise<{ result: T; cost: CostMeta }> {
     const meter: Meter = {};

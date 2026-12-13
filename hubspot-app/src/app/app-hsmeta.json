@@ -1,0 +1,26 @@
+{
+  "uid": "desearch_app",
+  "type": "app",
+  "config": {
+    "name": "Desearch",
+    "description": "Research a company or contact on the open web and on X from the record page. Desearch runs the search with your own Desearch API key and shows the top web pages and X posts in a card on Company and Contact records. Read-only: the app reads the record's name, domain and company, and never writes to your CRM.",
+    "logo": "/app/desearch-logo.png",
+    "distribution": "marketplace",
+    "isUserLevel": false,
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": ["https://mcp.desearch.ai/hubspot/oauth/callback"],
+      "requiredScopes": ["oauth", "crm.objects.companies.read", "crm.objects.contacts.read"],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "permittedUrls": {
+      "fetch": ["https://mcp.desearch.ai/hubspot/"],
+      "iframe": [],
+      "img": []
+    },
+    "support": {
+      "supportEmail": "support@desearch.ai"
+    }
+  }
+}

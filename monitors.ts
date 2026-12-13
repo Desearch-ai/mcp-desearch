@@ -23,6 +23,10 @@ import { PEOPLE_API_BASE_URL, arrayOf, compact, objectOf, stringOf } from "./peo
  *   screened (the `/desearch/monitors` price), and the summary's LLM usage plus 50%. Its most
  *   (`max_run_cost_usd`) is held on the balance while it runs. `run_now` on create (the API
  *   default) and the trigger route each queue a billed run.
+ * - `monthly_limit_usd` caps what a monitor may spend in a calendar month (UTC). A run that could
+ *   take the month's spend past it does not start: it is recorded as failed
+ *   (`monthly_limit_reached`), nothing is held or charged, and the monitor pauses
+ *   (`paused_reason: "monthly_limit"`) until the 1st, when it starts again by itself.
  * - `webhook_secret` is returned only by create (with a webhook), by an update that changes the
  *   webhook URL, and by rotate-secret.
  */
@@ -74,6 +78,9 @@ export const MONITOR_METADATA_VALUE_MAX = 500;
 export const MONITOR_X_COUNT_MAX = 100;
 /** Watched accounts per source, and watched hashtags per source (model/monitors.py MAX_ACCOUNTS). */
 export const MONITOR_ACCOUNTS_MAX = 10;
+/** `monthly_limit_usd` in USD, at most 2 decimals (model/monitors.py MONTHLY_LIMIT_USD). */
+export const MONITOR_MONTHLY_LIMIT_MIN = 1;
+export const MONITOR_MONTHLY_LIMIT_MAX = 10_000;
 
 /** The per-source options as flat tool arguments; monitorOptions nests them. */
 export interface MonitorSourceArgs {
@@ -105,6 +112,7 @@ export interface MonitorSettingsArgs extends MonitorSourceArgs {
     webhook_url?: string;
     webhook_events?: MonitorEvent[];
     metadata?: Record<string, string>;
+    monthly_limit_usd?: number;
 }
 
 export interface MonitorCreateArgs extends MonitorSettingsArgs {
@@ -117,6 +125,7 @@ export interface MonitorUpdateArgs extends MonitorSettingsArgs {
     query?: string;
     status?: MonitorStatus;
     remove_webhook?: boolean;
+    remove_monthly_limit?: boolean;
 }
 
 export interface MonitorEstimateArgs
@@ -263,6 +272,7 @@ function settingsFields(args: MonitorSettingsArgs, body: Record<string, unknown>
     const webhook = webhookField(args);
     if (webhook !== undefined) body.webhook = webhook;
     if (args.metadata !== undefined) body.metadata = args.metadata;
+    if (args.monthly_limit_usd !== undefined) body.monthly_limit_usd = args.monthly_limit_usd;
     return body;
 }
 
@@ -275,17 +285,23 @@ export function monitorCreateBody(args: MonitorCreateArgs): Record<string, unkno
 
 /**
  * Request body for `PATCH /desearch/monitors/{monitor_id}` (model/monitors.py
- * MonitorUpdateRequest). `remove_webhook` sends `webhook: null`, which removes the webhook.
+ * MonitorUpdateRequest). `remove_webhook` sends `webhook: null`, which removes the webhook, and
+ * `remove_monthly_limit` sends `monthly_limit_usd: null`, which removes the monthly limit. A null
+ * tool argument means "omitted" on this server, so each removal has its own flag.
  */
 export function monitorUpdateBody(args: MonitorUpdateArgs): Record<string, unknown> {
     if (args.remove_webhook === true && (args.webhook_url !== undefined || args.webhook_events !== undefined)) {
         throw new Error("Send either remove_webhook or webhook_url, not both.");
+    }
+    if (args.remove_monthly_limit === true && args.monthly_limit_usd !== undefined) {
+        throw new Error("Send either remove_monthly_limit or monthly_limit_usd, not both.");
     }
     const body: Record<string, unknown> = {};
     if (args.query !== undefined) body.query = args.query;
     settingsFields(args, body);
     if (args.status !== undefined) body.status = args.status;
     if (args.remove_webhook === true) body.webhook = null;
+    if (args.remove_monthly_limit === true) body.monthly_limit_usd = null;
     if (Object.keys(body).length === 0) {
         throw new Error("Nothing to change: send at least one setting.");
     }
@@ -331,6 +347,9 @@ export function compactMonitorItem(item: unknown): Record<string, unknown> {
     });
 }
 
+const MONTHLY_LIMIT_PAUSE_NOTE =
+    "Paused at its monthly spend limit (paused_reason monthly_limit): no run starts until the 1st (UTC, next_run_at), when it starts again by itself. To start it now, raise monthly_limit_usd or set remove_monthly_limit with monitor-update.";
+
 const SECRET_NOTE =
     "Store webhook_secret now: it is shown only on create, when the webhook URL changes, and by monitor-webhook-rotate-secret. Verify each delivery's Desearch-Signature header (t=<unix>,v1=<hex HMAC-SHA256 of \"<t>.<raw body>\">) with it.";
 
@@ -344,6 +363,8 @@ export function monitorNextStep(monitor: unknown, options: { created?: boolean; 
                 ? "Created. No run is queued yet: it first runs at next_run_at, or call monitor-trigger to run it now (billed)."
                 : "Created, and its first run is queued (billed when it ends, at most max_run_cost_usd). Call monitor-runs in about a minute to see it, then monitor-items for what it kept."
         );
+    } else if (m.status === "paused" && m.paused_reason === "monthly_limit") {
+        notes.push(MONTHLY_LIMIT_PAUSE_NOTE);
     } else if (m.status === "paused") {
         notes.push(
             "Paused: no scheduled runs until you set status active with monitor-update (monitor-trigger still runs it once)."
@@ -367,6 +388,9 @@ export function monitorRunNextStep(run: unknown): string {
         case "completed":
             return "Done. Its kept items are on monitor-run (most relevant first) and monitor-items; cost_usd is what it was billed.";
         case "failed":
+            if (r.fail_reason === "monthly_limit_reached") {
+                return "The run did not start: it could take this month's spend past the monitor's monthly_limit_usd. Nothing was held or charged, and the monitor is paused until the 1st (UTC). Raise or remove the limit with monitor-update to run it sooner.";
+            }
             return `The run failed (${String(r.fail_reason ?? "unknown")}). It is billed only for what it used.`;
         case "cancelled":
             return "Cancelled. Its hold was released.";

@@ -1,5 +1,6 @@
+import { invalidateKeyScope } from "./oauth/validate-key.js";
 import { fetch } from "undici";
-import { recordCostHeaders } from "./cost-meta.js";
+import { recordResponseCost } from "./cost-meta.js";
 
 /**
  * Direct calls to the Desearch API for routes desearch-js 1.5 does not cover
@@ -33,7 +34,7 @@ export interface ApiResponse {
 export interface ApiRequestOptions {
     query?: Record<string, QueryValue>;
     body?: Record<string, unknown>;
-    headers?: Record<string, string>;
+    idempotencyKey?: string;
 }
 
 export type DesearchApi = (
@@ -46,12 +47,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The API's `detail` (plus the task status People Search adds on a 409), or the start of the body. */
+/**
+ * The API's `detail` (plus the task status People Search adds on a 409, and the
+ * machine-readable `error_code` some errors carry next to it), or the start of the body.
+ */
 export function errorDetail(data: unknown, text: string): string {
     if (isPlainObject(data) && data.detail !== undefined) {
-        const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+        let detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
         const task = isPlainObject(data.task) ? data.task : undefined;
-        return typeof task?.status === "string" ? `${detail} Task status: ${task.status}.` : detail;
+        if (typeof task?.status === "string") {
+            detail = `${detail} Task status: ${task.status}.`;
+        }
+        return typeof data.error_code === "string" && data.error_code
+            ? `${detail} (error_code: ${data.error_code})`
+            : detail;
     }
     return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
@@ -70,7 +79,10 @@ export function withQuery(path: string, params: Record<string, QueryValue>): str
 
 export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API_BASE_URL): DesearchApi {
     return async (method, path, options = {}) => {
-        const headers: Record<string, string> = { Authorization: apiKey, ...options.headers };
+        const headers: Record<string, string> = { Authorization: apiKey };
+        if (options.idempotencyKey) {
+            headers["Idempotency-Key"] = options.idempotencyKey;
+        }
         if (options.body) {
             headers["Content-Type"] = "application/json";
         }
@@ -95,10 +107,11 @@ export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API
                 // Not JSON: keep the text.
             }
         }
+        if (response.status === 401) invalidateKeyScope(apiKey);
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${errorDetail(data, text)}`);
         }
-        recordCostHeaders(response.headers);
+        recordResponseCost(response.headers, data);
         return { status: response.status, data, text, headers: response.headers };
     };
 }

@@ -54,6 +54,8 @@ export function authorizationServerMetadata(request: Request): Record<string, un
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
         registration_endpoint: `${origin}/register`,
+        revocation_endpoint: `${origin}/revoke`,
+        revocation_endpoint_auth_methods_supported: ["none"],
         response_types_supported: ["code"],
         response_modes_supported: ["query"],
         grant_types_supported: ["authorization_code", "refresh_token"],

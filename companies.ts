@@ -8,6 +8,7 @@ import {
     numberOf,
     objectOf,
     stringOf,
+    taskSettlement,
     unverifiedCriteria,
     type PeopleApiResponse,
     type PeopleControlAction,
@@ -50,6 +51,10 @@ export const COMPANY_ROLES = [
     "president",
     "owner",
     "managing_director",
+    // Looked for only when asked: an editor or author (a byline) for content sites, a partner at an investment firm.
+    "editor",
+    "author",
+    "partner",
 ] as const;
 export type CompanyRole = (typeof COMPANY_ROLES)[number];
 
@@ -112,7 +117,7 @@ export function companyClientFor(call: DesearchApi): CompanyClient {
     const start = (path: string, body: Record<string, unknown>, idempotencyKey?: string) =>
         call("POST", path, {
             body,
-            headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+            idempotencyKey,
         });
 
     return {
@@ -387,14 +392,14 @@ function findMore(task: NextTask): string {
             : left > 0
               ? `count ${COMPANY_COUNT_MIN} (the least it takes; ${left} still wanted)`
               : "count set to the companies still wanted";
-    const offer = `To find more, offer the user a new company-search with the same query and filters, ${id}, and ${wanted}: it leaves out every company this search delivered or held for review.`;
+    const offer = `A new company-search with the same query and filters, ${id}, and ${wanted} would leave out every company this search delivered or held for review. It is a new paid search: start it only if the user asks for more companies.`;
     if (typeof task.max_cost_usd === "number") {
         return `${offer} Set max_cost_usd on it only if the user agrees to a new budget.`;
     }
     if (task.completion_reason === "time_limit") {
         return offer;
     }
-    return `${offer} The user may also set a budget (max_cost_usd): the search then goes on until it delivers count or spends the budget, and bills its search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount.`;
+    return `${offer} A budget (max_cost_usd) lets a search go on until it delivers count or spends the budget; it bills search effort up to the budget even when it finds few companies or none, so set it only with the user's agreement to that amount.`;
 }
 
 /**
@@ -553,10 +558,18 @@ export async function readCompanyStatus(
     args: { task_id: string; cursor?: string; limit?: number; include_companies?: boolean }
 ): Promise<Record<string, unknown>> {
     const task = await client.getTask(args.task_id);
-    const summary = compactCompanyTask(task, { progress: true });
+    const summary: Record<string, unknown> = { ...compactCompanyTask(task, { progress: true }), settlement: taskSettlement(task) };
     const status = typeof summary.status === "string" ? summary.status : undefined;
     if (args.include_companies === false) {
-        return { ...summary, next: companyNextStep(status, undefined, false, summary) };
+        // No companies at all: progress.review lists companies too (held for review, up to the
+        // larger of 15 and count); how many is progress.filtered.needs_review.
+        const { progress: _progress, ...rest } = summary;
+        const { review: _review, ...progress } = objectOf(summary.progress);
+        return {
+            ...rest,
+            ...(Object.keys(progress).length > 0 ? { progress } : {}),
+            next: companyNextStep(status, undefined, false, summary),
+        };
     }
     let nextCursor = args.cursor ?? "0";
     let hasMore = false;

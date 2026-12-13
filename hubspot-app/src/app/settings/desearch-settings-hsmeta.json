@@ -1,0 +1,7 @@
+{
+  "uid": "desearch_settings",
+  "type": "settings",
+  "config": {
+    "entrypoint": "/app/settings/DesearchSettings.tsx"
+  }
+}

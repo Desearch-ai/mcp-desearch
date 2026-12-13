@@ -10,5 +10,6 @@
         "outDir": "./build",
         "declaration": true,
         "declarationMap": true
-    }
+    },
+    "exclude": ["node_modules", "build", "hubspot-app"]
 }

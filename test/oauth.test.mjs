@@ -288,6 +288,8 @@ test("protected resource and authorization server metadata", async () => {
         assert.equal(metadata.authorization_endpoint, `${origin}/authorize`);
         assert.equal(metadata.token_endpoint, `${origin}/token`);
         assert.equal(metadata.registration_endpoint, `${origin}/register`);
+        assert.equal(metadata.revocation_endpoint, `${origin}/revoke`);
+        assert.deepEqual(metadata.revocation_endpoint_auth_methods_supported, ["none"]);
         assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
         assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ["none"]);
         assert.equal(metadata.authorization_response_iss_parameter_supported, true);
@@ -619,57 +621,57 @@ test("an invalid API key does not issue a code or echo the key", async () => {
     });
 });
 
-test("key validation accepts only HTTP 422", async () => {
+test("pasted-key validation requires an explicit account-wide decision and never falls back", async () => {
     const previous = process.env.DESEARCH_API_BASE;
-    process.env.DESEARCH_API_BASE = "https://api.desearch.ai";
+    process.env.DESEARCH_API_BASE = "https://api.example.test";
     const warnings = [];
     const originalWarn = console.warn;
-    console.warn = (message) => {
-        warnings.push(String(message));
-    };
+    console.warn = (message) => warnings.push(String(message));
     try {
         const calls = [];
-        const statuses = new Map([
-            ["dt_ok", 422],
-            ["dt_nope", 401],
-            ["fake-forbid", 403],
-            ["dt_paid", 402],
-            ["dt_http200", 200],
-            ["dt_down", 500],
-            ["dt_limit", 429],
+        const replies = new Map([
+            ["synthetic-account", [200, { key_scope: "account_wide" }]],
+            ["synthetic-owner-a", [200, { key_scope: "isolated" }]],
+            ["synthetic-owner-b", [403, { detail: "forbidden" }]],
+            ["synthetic-revoked", [401, {}]],
+            ["synthetic-unknown-scope", [200, { key_scope: "future" }]],
+            ["synthetic-missing-scope", [200, { ok: true }]],
+            ["synthetic-legacy", [422, {}]],
+            ["synthetic-missing-endpoint", [404, {}]],
+            ["synthetic-down", [503, {}]],
+            ["synthetic-redirect", [302, {}]],
         ]);
         const fakeFetch = async (url, init) => {
             const authorization = init.headers.Authorization;
             calls.push({ url: String(url), authorization });
-            const status = statuses.get(authorization);
-            return new Response(JSON.stringify({ echo: authorization }), { status });
+            assert.equal(init.redirect, "error");
+            assert.equal(init.cache, "no-store");
+            const [status, body] = String(url).includes("/twitter/trends")
+                ? [422, {}]
+                : replies.get(authorization);
+            return new Response(JSON.stringify({ ...body, echo: authorization }), { status });
         };
-        assert.equal((await validateDesearchApiKey("dt_ok", fakeFetch)).ok, true);
-        const rejected = await validateDesearchApiKey("dt_nope", fakeFetch);
-        assert.equal(rejected.ok, false);
-        assert.match(rejected.message, /rejected/);
-        const forbidden = await validateDesearchApiKey("fake-forbid", fakeFetch);
-        assert.equal(forbidden.ok, false);
-        assert.match(forbidden.message, /rejected/);
-        for (const key of ["dt_paid", "dt_http200", "dt_down", "dt_limit"]) {
+
+        assert.deepEqual(await validateDesearchApiKey("synthetic-account", fakeFetch), { ok: true });
+        for (const key of [...replies.keys()].slice(1)) {
             const result = await validateDesearchApiKey(key, fakeFetch);
+            if (key === "synthetic-missing-endpoint") {
+                assert.deepEqual(result, { ok: true });
+                continue;
+            }
             assert.equal(result.ok, false, key);
-            assert.match(result.message, /Could not verify/);
+            const rejected = ["synthetic-owner-a", "synthetic-owner-b", "synthetic-revoked"].includes(key);
+            assert.equal(result.reason, rejected ? "rejected" : "unavailable");
             assert.equal(result.message.includes(key), false);
         }
-        assert.equal(calls.length, 7);
-        assert.match(calls[0].url, /\/twitter\/trends\?woeid=1&count=1$/);
-        assert.equal(calls[0].authorization, "dt_ok");
-        assert.equal(warnings.length, 4);
-        const logged = warnings.join("\n");
-        assert.match(logged, /HTTP 402/);
-        assert.match(logged, /HTTP 200/);
-        assert.match(logged, /HTTP 500/);
-        assert.match(logged, /HTTP 429/);
-        for (const key of statuses.keys()) {
-            assert.equal(logged.includes(key), false, key);
-        }
-        assert.equal(logged.includes("echo"), false);
+        assert.deepEqual(calls, [...replies.keys()].flatMap((authorization) => [
+            { url: "https://api.example.test/desearch/auth/key-scope", authorization },
+            ...(authorization === "synthetic-missing-endpoint"
+                ? [{ url: "https://api.example.test/twitter/trends?woeid=1&count=1", authorization }]
+                : []),
+        ]));
+        assert.deepEqual(warnings, [422, 503, 302].map((status) =>
+            `Desearch API key check returned unexpected HTTP ${status}`));
     } finally {
         console.warn = originalWarn;
         restoreEnv("DESEARCH_API_BASE", previous);
@@ -731,6 +733,7 @@ test("rewritten /api oauth paths alias the public endpoints", async () => {
             assert.equal(configured.authorization_endpoint, "https://mcp.desearch.ai/authorize");
             assert.equal(configured.token_endpoint, "https://mcp.desearch.ai/token");
             assert.equal(configured.registration_endpoint, "https://mcp.desearch.ai/register");
+            assert.equal(configured.revocation_endpoint, "https://mcp.desearch.ai/revoke");
             const configuredResource = await (await fetch(`${origin}/api/oauth-protected-resource-mcp`)).json();
             assert.equal(configuredResource.resource, "https://mcp.desearch.ai/mcp");
             assert.equal(JSON.stringify(configuredResource).includes("/api/"), false);
@@ -1000,6 +1003,128 @@ test("strict mode requires auth on initialize and leaves tools/list public", asy
             body: JSON.stringify(initialize),
         });
         assert.equal(openAgain.status, 200);
+    });
+});
+
+// The names the editors send in initialize's clientInfo: VS Code 1.149.0 (product nameLong),
+// Cursor 3.31.15 (its editor MCP client, and its agents).
+function initializeFrom(name, id = 1) {
+    return {
+        jsonrpc: "2.0",
+        id,
+        method: "initialize",
+        params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            ...(name === undefined ? {} : { clientInfo: { name, version: "1.0.0" } }),
+        },
+    };
+}
+
+test("Cursor and VS Code get the sign-in challenge on a keyless initialize", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const names = [
+            "Visual Studio Code",
+            "Visual Studio Code - Insiders",
+            "cursor-vscode",
+            "Cursor",
+            " CURSOR-VSCODE ",
+        ];
+        for (const name of names) {
+            const response = await fetch(`${origin}/mcp`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify(initializeFrom(name)),
+            });
+            assert.equal(response.status, 401, name);
+            const header = response.headers.get("www-authenticate") ?? "";
+            assert.match(
+                header,
+                new RegExp(`resource_metadata="${origin}/\\.well-known/oauth-protected-resource/mcp"`),
+                name
+            );
+            assert.equal(header.includes("error="), false, name);
+            assert.equal((await response.json()).error.code, -32001, name);
+        }
+
+        const batched = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify([initializeFrom("cursor-vscode"), { jsonrpc: "2.0", method: "notifications/initialized" }]),
+        });
+        assert.equal(batched.status, 401);
+        assert.match(batched.headers.get("www-authenticate") ?? "", /resource_metadata=/);
+    });
+});
+
+test("other keyless clients keep the public initialize and tools/list", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        for (const name of ["Claude", "claude-code", "codex-mcp-client", "openai-mcp", "Visual Studio Code Extension", "Cursor Agent"]) {
+            const response = await fetch(`${origin}/mcp`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify(initializeFrom(name)),
+            });
+            assert.equal(response.status, 200, name);
+            assert.equal(response.headers.get("www-authenticate"), null, name);
+            assert.equal((await response.json()).result.serverInfo.name, "Desearch", name);
+        }
+        // No clientInfo at all: the SDK answers its own validation error, as before; no sign-in challenge.
+        const nameless = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify(initializeFrom(undefined)),
+        });
+        assert.equal(nameless.status, 200);
+        assert.equal(nameless.headers.get("www-authenticate"), null);
+        const tools = await fetch(`${origin}/mcp`, {
+            method: "POST",
+            headers: MCP_HEADERS,
+            body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+        });
+        assert.equal(tools.status, 200);
+        assert.equal((await tools.json()).result.tools.length, 52);
+    });
+});
+
+test("Cursor and VS Code connect as before with an API key or an access token", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://vscode.dev/redirect");
+        const credentials = [
+            { authorization: `Bearer ${API_KEY}` },
+            { "x-api-key": API_KEY },
+            { authorization: `Bearer ${issued.body.access_token}` },
+        ];
+        for (const name of ["Visual Studio Code", "cursor-vscode"]) {
+            for (const credential of credentials) {
+                const label = `${name} ${Object.keys(credential)[0]}`;
+                const response = await fetch(`${origin}/mcp`, {
+                    method: "POST",
+                    headers: { ...MCP_HEADERS, ...credential },
+                    body: JSON.stringify(initializeFrom(name)),
+                });
+                assert.equal(response.status, 200, label);
+                assert.equal((await response.json()).result.serverInfo.name, "Desearch", label);
+            }
+        }
+
+        // The MCP SDK client, named as VS Code: refused without a credential, connected with one.
+        const keyless = new Client({ name: "Visual Studio Code", version: "1.149.0" });
+        await assert.rejects(keyless.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`))));
+        const signedIn = new Client({ name: "Visual Studio Code", version: "1.149.0" });
+        await signedIn.connect(
+            new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+                requestInit: { headers: { authorization: `Bearer ${issued.body.access_token}` } },
+            })
+        );
+        try {
+            assert.equal((await signedIn.listTools()).tools.length, 52);
+        } finally {
+            await signedIn.close();
+        }
     });
 });
 
@@ -1548,7 +1673,337 @@ test("early callback 400s at /register and /authorize write one bounded event ea
     }
 });
 
-test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks", async () => {
+// The exact registration body of VS Code 1.149.0 (fetchDynamicRegistration in
+// src/vs/base/common/oauth.ts): two hosted callbacks and two loopback ones.
+const VSCODE_REDIRECT = "https://vscode.dev/redirect";
+const VSCODE_INSIDERS_REDIRECT = "https://insiders.vscode.dev/redirect";
+const VSCODE_REGISTRATION = {
+    client_name: "Visual Studio Code",
+    client_uri: "https://code.visualstudio.com",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    redirect_uris: [VSCODE_INSIDERS_REDIRECT, VSCODE_REDIRECT, "http://127.0.0.1/", "http://127.0.0.1:33418/"],
+    token_endpoint_auth_method: "none",
+    application_type: "native",
+};
+
+test("VS Code registers its four callbacks in one request; near misses stay rejected", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const registerBody = (body) =>
+                fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+
+            const registered = await registerBody(VSCODE_REGISTRATION);
+            assert.equal(registered.status, 201);
+            const client = await registered.json();
+            assert.deepEqual(client.redirect_uris, VSCODE_REGISTRATION.redirect_uris);
+            assert.equal(client.token_endpoint_auth_method, "none");
+
+            const { challenge } = pkce();
+            const authorizeUrl = (redirectUri, clientId = client.client_id) => {
+                const url = new URL(`${origin}/authorize`);
+                url.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: clientId,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "vscode",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                return url;
+            };
+            const formAction = (response) =>
+                (response.headers.get("content-security-policy") ?? "")
+                    .split(";")
+                    .map((directive) => directive.trim())
+                    .find((directive) => directive.startsWith("form-action "));
+
+            // VS Code's hosted fallback: the page lets the redirect page hand on to the editor.
+            for (const redirectUri of [VSCODE_REDIRECT, VSCODE_INSIDERS_REDIRECT]) {
+                const page = await fetch(authorizeUrl(redirectUri));
+                assert.equal(page.status, 200, redirectUri);
+                assert.equal(
+                    formAction(page),
+                    `form-action 'self' ${new URL(redirectUri).origin} vscode: vscode-insiders:`,
+                    redirectUri
+                );
+                await page.text();
+            }
+            // VS Code's usual desktop path: the loopback server on a port it picks.
+            const loopback = await fetch(authorizeUrl("http://127.0.0.1:53127/"));
+            assert.equal(loopback.status, 200);
+            assert.equal(formAction(loopback), "form-action 'self' http://127.0.0.1:53127");
+            assert.equal((await loopback.text()).includes("vscode:"), false);
+
+            // One refused callback still fails the whole registration.
+            const mixed = await registerBody({
+                ...VSCODE_REGISTRATION,
+                redirect_uris: [...VSCODE_REGISTRATION.redirect_uris, "https://www.vscode.dev/redirect"],
+            });
+            assert.equal(mixed.status, 400);
+            assert.equal((await mixed.json()).error, "invalid_redirect_uri");
+
+            const rejected = [
+                "https://vscode.dev/redirect/x",
+                "https://www.vscode.dev/redirect",
+                "http://vscode.dev/redirect",
+                "https://vscode.dev/redirect/",
+                "https://vscode.dev/redirect?x=1",
+                "https://vscode.dev/redirect#frag",
+                "https://vscode.dev/Redirect",
+                "https://vscode.dev:8443/redirect",
+                "https://vscode.dev.evil.example/redirect",
+                "https://evilvscode.dev/redirect",
+                "https://insiders.vscode.dev/redirect/x",
+                "https://insiders.vscode.dev.evil.example/redirect",
+                "https://exploration.vscode.dev/redirect",
+                "https://user@vscode.dev/redirect",
+                "vscode://dynamicauthprovider/mcp.desearch.ai/authorize",
+                "vscode-insiders://dynamicauthprovider/mcp.desearch.ai/authorize",
+            ];
+            for (const redirectUri of rejected) {
+                const response = await registerBody({ ...VSCODE_REGISTRATION, redirect_uris: [redirectUri] });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
+                const authorize = await fetch(authorizeUrl(redirectUri));
+                assert.equal(authorize.status, 400, redirectUri);
+                assert.equal(formAction(authorize), "form-action 'self'", redirectUri);
+                await authorize.text();
+            }
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("VS Code hosted callback completes code and token exchange", async () => {
+    await withServer(async (server) => {
+        const { body } = await authorizeAndToken(server.port, VSCODE_REDIRECT);
+        assert.equal(body.token_type, "Bearer");
+    });
+});
+
+// Cursor 3.31.15 (cursor-mcp extension): the first registration lists its hosted
+// callback, a loopback one and its own scheme; after invalid_redirect_uri it
+// registers its own scheme alone.
+const CURSOR_CALLBACK = "cursor://anysphere.cursor-mcp/oauth/callback";
+const CURSOR_FIRST_REGISTRATION = {
+    redirect_uris: [
+        "https://www.cursor.com/agents/mcp/oauth/callback",
+        "http://localhost:8787/callback",
+        CURSOR_CALLBACK,
+    ],
+    token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    client_name: "Cursor",
+};
+const CURSOR_RETRY_REGISTRATION = { ...CURSOR_FIRST_REGISTRATION, redirect_uris: [CURSOR_CALLBACK] };
+
+test("Cursor registers its own-scheme callback on the retry and signs in with PKCE", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const registerBody = (body) =>
+                fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+
+            // Cursor's hosted callback is not on the list, so its first try still fails...
+            const first = await registerBody(CURSOR_FIRST_REGISTRATION);
+            assert.equal(first.status, 400);
+            assert.equal((await first.json()).error, "invalid_redirect_uri");
+            // ...and the retry with its own scheme alone succeeds.
+            const retry = await registerBody(CURSOR_RETRY_REGISTRATION);
+            assert.equal(retry.status, 201);
+            const client = await retry.json();
+            assert.deepEqual(client.redirect_uris, [CURSOR_CALLBACK]);
+            assert.equal(client.token_endpoint_auth_method, "none");
+
+            const { verifier, challenge } = pkce();
+            const resource = `${origin}/mcp`;
+            const fields = {
+                response_type: "code",
+                client_id: client.client_id,
+                redirect_uri: CURSOR_CALLBACK,
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state: "cursor-state",
+                scope: "mcp offline_access",
+                resource,
+            };
+            const page = await fetch(`${origin}/authorize?${new URLSearchParams(fields)}`);
+            assert.equal(page.status, 200);
+            const directives = (page.headers.get("content-security-policy") ?? "")
+                .split(";")
+                .map((directive) => directive.trim());
+            assert.equal(
+                directives.find((directive) => directive.startsWith("form-action ")),
+                "form-action 'self' cursor:"
+            );
+            const html = await page.text();
+            assert.match(html, /<span class="host">Cursor<\/span>, an app on this computer/);
+            assert.equal(html.includes('<span class="host">anysphere'), false);
+
+            const submitted = await fetch(`${origin}/authorize`, {
+                method: "POST",
+                redirect: "manual",
+                headers: { "content-type": "application/x-www-form-urlencoded", origin },
+                body: new URLSearchParams({ ...fields, api_key: API_KEY, decision: "allow" }),
+            });
+            assert.equal(submitted.status, 302);
+            const location = submitted.headers.get("location");
+            assert.ok(location.startsWith(`${CURSOR_CALLBACK}?`), location);
+            const params = new URL(location).searchParams;
+            assert.equal(params.get("state"), "cursor-state");
+            assert.equal(params.get("iss"), origin);
+            assert.equal(location.includes(API_KEY), false);
+            const code = params.get("code");
+            assert.ok(code?.startsWith("dsoc_"));
+
+            const exchange = (body) =>
+                fetch(`${origin}/token`, {
+                    method: "POST",
+                    headers: { "content-type": "application/x-www-form-urlencoded" },
+                    body: new URLSearchParams({
+                        grant_type: "authorization_code",
+                        code,
+                        redirect_uri: CURSOR_CALLBACK,
+                        client_id: client.client_id,
+                        resource,
+                        ...body,
+                    }),
+                });
+            // Another app that caught the redirect has the code but not Cursor's verifier.
+            const stolen = await exchange({ code_verifier: pkce().verifier });
+            assert.equal(stolen.status, 400);
+            assert.equal((await stolen.json()).error, "invalid_grant");
+            // The code is single use: after a failed exchange it is gone, even for Cursor.
+            const afterTheft = await exchange({ code_verifier: verifier });
+            assert.equal(afterTheft.status, 400);
+
+            // A fresh sign-in by Cursor itself completes.
+            const second = await fetch(`${origin}/authorize`, {
+                method: "POST",
+                redirect: "manual",
+                headers: { "content-type": "application/x-www-form-urlencoded", origin },
+                body: new URLSearchParams({ ...fields, state: "cursor-state-2", api_key: API_KEY, decision: "allow" }),
+            });
+            assert.equal(second.status, 302);
+            const secondCode = new URL(second.headers.get("location")).searchParams.get("code");
+            const token = await fetch(`${origin}/token`, {
+                method: "POST",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: secondCode,
+                    redirect_uri: CURSOR_CALLBACK,
+                    client_id: client.client_id,
+                    code_verifier: verifier,
+                    resource,
+                }),
+            });
+            assert.equal(token.status, 200);
+            assert.equal((await token.json()).token_type, "Bearer");
+
+            // Without PKCE the request goes back to Cursor as an error, with no code.
+            const noPkce = { ...fields };
+            delete noPkce.code_challenge;
+            delete noPkce.code_challenge_method;
+            const refused = await fetch(`${origin}/authorize?${new URLSearchParams(noPkce)}`, { redirect: "manual" });
+            assert.equal(refused.status, 302);
+            const refusedAt = new URL(refused.headers.get("location"));
+            assert.equal(refusedAt.searchParams.get("error"), "invalid_request");
+            assert.equal(refusedAt.searchParams.get("code"), null);
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("only Cursor's exact own-scheme callback is allowed; near misses stay rejected", async () => {
+    const previous = process.env.OAUTH_REGISTER_RATE_LIMIT;
+    process.env.OAUTH_REGISTER_RATE_LIMIT = "100";
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const client = await (
+                await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(CURSOR_RETRY_REGISTRATION),
+                })
+            ).json();
+            const { challenge } = pkce();
+            const rejected = [
+                `${CURSOR_CALLBACK}/`,
+                `${CURSOR_CALLBACK}?x=1`,
+                `${CURSOR_CALLBACK}#frag`,
+                `${CURSOR_CALLBACK}x`,
+                ` ${CURSOR_CALLBACK}`,
+                `${CURSOR_CALLBACK} `,
+                "cursor://anysphere.cursor-mcp/oauth/return",
+                "cursor://anysphere.cursor-mcp/OAUTH/callback",
+                "CURSOR://anysphere.cursor-mcp/oauth/callback",
+                "cursor://ANYSPHERE.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp:443/oauth/callback",
+                "cursor://user@anysphere.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp.evil.example/oauth/callback",
+                "cursor://evil.example/oauth/callback",
+                "cursor:anysphere.cursor-mcp/oauth/callback",
+                "cursor:///oauth/callback",
+                "cursor-nightly://anysphere.cursor-mcp/oauth/callback",
+                "vscode://anysphere.cursor-mcp/oauth/callback",
+                "grokbot://mcp/oauth/callback",
+                "https://anysphere.cursor-mcp/oauth/callback",
+                "https://www.cursor.com/agents/mcp/oauth/callback",
+                "https://www.cursor.com/bot/mcp/oauth/callback",
+            ];
+            for (const redirectUri of rejected) {
+                const response = await fetch(`${origin}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ ...CURSOR_RETRY_REGISTRATION, redirect_uris: [redirectUri] }),
+                });
+                assert.equal(response.status, 400, redirectUri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", redirectUri);
+
+                const authorizeUrl = new URL(`${origin}/authorize`);
+                authorizeUrl.search = new URLSearchParams({
+                    response_type: "code",
+                    client_id: client.client_id,
+                    redirect_uri: redirectUri,
+                    code_challenge: challenge,
+                    code_challenge_method: "S256",
+                    state: "cursor",
+                    resource: `${origin}/mcp`,
+                }).toString();
+                const authorize = await fetch(authorizeUrl, { redirect: "manual" });
+                assert.equal(authorize.status, 400, redirectUri);
+                const csp = authorize.headers.get("content-security-policy") ?? "";
+                assert.equal(csp.includes("cursor:"), false, redirectUri);
+                await authorize.text();
+            }
+        });
+    } finally {
+        restoreEnv("OAUTH_REGISTER_RATE_LIMIT", previous);
+    }
+});
+
+test("authorize CSP allows extra hops only for ChatGPT, MCPBundles and VS Code callbacks", async () => {
     await withServer(async (server) => {
         const origin = `http://127.0.0.1:${server.port}`;
         const { challenge } = pkce();
@@ -1561,6 +2016,8 @@ test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks"
             [APPS_SCRIPT_CALLBACK, "https://script.google.com"],
             [MCPBUNDLES_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
             [MCPBUNDLES_LISTING_CALLBACK, "https://api.mcpbundles.com https://www.mcpbundles.com"],
+            [VSCODE_REDIRECT, "https://vscode.dev vscode: vscode-insiders:"],
+            [VSCODE_INSIDERS_REDIRECT, "https://insiders.vscode.dev vscode: vscode-insiders:"],
         ];
         for (const [redirectUri, targets] of cases) {
             const client = await register(server.port, redirectUri);
@@ -1593,6 +2050,10 @@ test("authorize CSP allows extra hops only for ChatGPT and MCPBundles callbacks"
             if (new URL(redirectUri).hostname !== "api.mcpbundles.com") {
                 assert.equal(csp.includes("mcpbundles.com"), false);
             }
+            if (!new URL(redirectUri).hostname.endsWith("vscode.dev")) {
+                assert.equal(csp.includes("vscode"), false, redirectUri);
+            }
+            assert.equal(csp.includes("cursor:"), false, redirectUri);
             await page.text();
         }
     });
@@ -2040,4 +2501,318 @@ test("redis rate limit counter uses the store increment", async () => {
     assert.ok(second.retryAfterSec >= 1 && second.retryAfterSec <= 3600);
     assert.deepEqual([...expires.values()], [3600]);
     assert.equal(counts.size, 1);
+});
+
+async function revoke(origin, fields, path = "/revoke") {
+    return fetch(`${origin}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields),
+    });
+}
+
+async function refreshGrant(origin, issued, refreshToken) {
+    return fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+            client_id: issued.client.client_id,
+        }),
+    });
+}
+
+async function callSearch(origin, accessToken) {
+    return fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...MCP_HEADERS, authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "search", arguments: { query: "x" } } }),
+    });
+}
+
+async function listTools(origin, accessToken) {
+    return fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { ...MCP_HEADERS, authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list" }),
+    });
+}
+
+async function assertEmpty200(response) {
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+}
+
+for (const [label, pick, hint] of [
+    ["refresh token", (body) => body.refresh_token, "refresh_token"],
+    ["access token", (body) => body.access_token, "access_token"],
+    ["refresh token without a hint", (body) => body.refresh_token, undefined],
+    ["access token with the wrong hint", (body) => body.access_token, "refresh_token"],
+]) {
+    test(`revoke by ${label} ends the whole sign-in and a new sign-in works`, async () => {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            // The Workspace add-on's own callback: its Sign out is what needs /revoke.
+            const redirectUri =
+                "https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback";
+            const issued = await authorizeAndToken(server.port, redirectUri);
+            assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+
+            const fields = { token: pick(issued.body), client_id: issued.client.client_id };
+            if (hint) fields.token_type_hint = hint;
+            await assertEmpty200(await revoke(origin, fields));
+
+            const denied = await callSearch(origin, issued.body.access_token);
+            assert.equal(denied.status, 401);
+            assert.match(denied.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+            const refresh = await refreshGrant(origin, issued, issued.body.refresh_token);
+            assert.equal(refresh.status, 400);
+            assert.equal((await refresh.json()).error, "invalid_grant");
+
+            // Revoking again is the same empty 200.
+            await assertEmpty200(await revoke(origin, fields));
+
+            const fresh = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+            assert.equal((await listTools(origin, fresh.body.access_token)).status, 200);
+            const rotated = await refreshGrant(origin, fresh, fresh.body.refresh_token);
+            assert.equal(rotated.status, 200);
+        });
+    });
+}
+
+test("revoke after a refresh rotation ends the rotated pair too", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const rotated = await (await refreshGrant(origin, issued, issued.body.refresh_token)).json();
+        await assertEmpty200(await revoke(origin, { token: rotated.access_token, client_id: issued.client.client_id }));
+        assert.equal((await callSearch(origin, rotated.access_token)).status, 401);
+        const refresh = await refreshGrant(origin, issued, rotated.refresh_token);
+        assert.equal((await refresh.json()).error, "invalid_grant");
+    });
+});
+
+test("revoke with another client's id changes nothing", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const other = await register(server.port, "https://claude.ai/api/mcp/auth_callback");
+        for (const token of [issued.body.access_token, issued.body.refresh_token]) {
+            await assertEmpty200(await revoke(origin, { token, client_id: other.client_id }));
+            await assertEmpty200(await revoke(origin, { token, client_id: "dsoc_made_up" }));
+        }
+        assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+        const refresh = await refreshGrant(origin, issued, issued.body.refresh_token);
+        assert.equal(refresh.status, 200);
+    });
+});
+
+test("revoke answers 200 for unknown tokens and 400 for a missing token or client", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        const clientId = issued.client.client_id;
+        for (const token of ["dsoat_not-a-real-token", "dsort_not-a-real-token", "anything", API_KEY]) {
+            await assertEmpty200(await revoke(origin, { token, client_id: clientId }));
+        }
+        await assertEmpty200(await revoke(origin, { token: "dsoat_x", client_id: clientId, token_type_hint: "id_token" }));
+
+        const missing = await revoke(origin, { client_id: clientId });
+        assert.equal(missing.status, 400);
+        assert.equal((await missing.json()).error, "invalid_request");
+        const empty = await revoke(origin, { token: "", client_id: clientId });
+        assert.equal(empty.status, 400);
+        const noClient = await revoke(origin, { token: issued.body.refresh_token });
+        assert.equal(noClient.status, 400);
+        assert.equal((await noClient.json()).error, "invalid_request");
+
+        const json = await fetch(`${origin}/revoke`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token: issued.body.refresh_token, client_id: clientId }),
+        });
+        assert.equal(json.status, 400);
+        const get = await fetch(`${origin}/revoke`);
+        assert.equal(get.status, 405);
+        assert.equal(get.headers.get("allow"), "POST");
+        const preflight = await fetch(`${origin}/revoke`, { method: "OPTIONS" });
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+
+        // None of the above touched the live sign-in.
+        assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+    });
+});
+
+test("the rewritten /api/oauth-revoke path revokes too", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+        await assertEmpty200(
+            await revoke(origin, { token: issued.body.refresh_token, client_id: issued.client.client_id }, "/api/oauth-revoke")
+        );
+        assert.equal((await callSearch(origin, issued.body.access_token)).status, 401);
+    });
+});
+
+test("revoke is rate limited per address and never logs the token", async () => {
+    const previous = process.env.OAUTH_REVOKE_RATE_LIMIT;
+    process.env.OAUTH_REVOKE_RATE_LIMIT = "3";
+    const lines = [];
+    const originalLog = console.log;
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    console.log = (...args) => lines.push(args.join(" "));
+    console.error = (...args) => lines.push(args.join(" "));
+    console.warn = (...args) => lines.push(args.join(" "));
+    try {
+        await withServer(async (server) => {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const issued = await authorizeAndToken(server.port, "https://claude.ai/api/mcp/auth_callback");
+            for (let i = 0; i < 3; i++) {
+                await assertEmpty200(await revoke(origin, { token: `dsoat_probe_${i}`, client_id: issued.client.client_id }));
+            }
+            const limited = await revoke(origin, { token: issued.body.refresh_token, client_id: issued.client.client_id });
+            assert.equal(limited.status, 429);
+            assert.ok(Number(limited.headers.get("retry-after")) > 0);
+            assert.equal((await limited.json()).error, "temporarily_unavailable");
+            // The limited request revoked nothing.
+            assert.equal((await listTools(origin, issued.body.access_token)).status, 200);
+            for (const line of lines) {
+                assert.equal(line.includes(issued.body.refresh_token), false);
+                assert.equal(line.includes(issued.body.access_token), false);
+                assert.equal(line.includes("dsoat_probe_"), false);
+            }
+        });
+    } finally {
+        console.log = originalLog;
+        console.error = originalError;
+        console.warn = originalWarn;
+        restoreEnv("OAUTH_REVOKE_RATE_LIMIT", previous);
+    }
+});
+
+test("/mcp refuses an access token saved into a sign-in that was already revoked", async () => {
+    await withServer(async (server) => {
+        const origin = `http://127.0.0.1:${server.port}`;
+        const store = await getOAuthStore();
+        const familyId = "family-raced-revoke";
+        await store.revokeFamily(familyId);
+        // A token written after the family list was cleared, as a racing refresh could.
+        const token = "dsoat_" + randomBytes(32).toString("base64url");
+        await store.saveAccess(token, {
+            clientId: "dsoc_x",
+            resource: `${origin}/mcp`,
+            scope: "mcp offline_access",
+            apiKeyCiphertext: store.sealApiKey(API_KEY),
+            expiresAt: Date.now() + 60_000,
+            familyId,
+        });
+        assert.equal((await callSearch(origin, token)).status, 401);
+    });
+});
+
+test("legacy API validation after a 404 rejects credentials and fails closed on errors", async () => {
+    for (const [status, expected] of [[401, "rejected"], [403, "rejected"], [200, "unavailable"], [503, "unavailable"]]) {
+        const fetchImpl = async url => new Response("{}", {
+            status: String(url).endsWith("/key-scope") ? 404 : status,
+        });
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fetchImpl)).reason, expected);
+    }
+    const timeout = async () => { throw new DOMException("Timed out", "TimeoutError"); };
+    assert.equal((await validateDesearchApiKey("legacy-fixture", timeout)).reason, "unavailable");
+});
+
+test("key scope coalesces concurrent checks, separates keys and expires or invalidates decisions", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    const calls = [];
+    t.mock.method(Date, "now", () => now);
+    let now = 10000;
+    globalThis.fetch = async (_, request) => {
+        calls.push(request.headers.Authorization);
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        await Promise.all(Array.from({ length: 20 }, () => checkDesearchApiKey("cache-fixture-a")));
+        await checkDesearchApiKey("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-b");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b"]);
+        now += 30_000;
+        await checkDesearchApiKey("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-a");
+        await checkDesearchApiKey("cache-fixture-a");
+        assert.deepEqual(calls, ["cache-fixture-a", "cache-fixture-b", "cache-fixture-a", "cache-fixture-a"]);
+    } finally {
+        invalidateKeyScope("cache-fixture-a");
+        invalidateKeyScope("cache-fixture-b");
+        globalThis.fetch = previous;
+    }
+});
+
+test("hosted MCP budget credential is sent only to key-scope and never to its legacy fallback", async () => {
+    const previous = process.env.KEY_SCOPE_MCP_TOKEN;
+    process.env.KEY_SCOPE_MCP_TOKEN = "synthetic-budget-proof";
+    try {
+        const observed = [];
+        const fixtureFetch = async (url, request) => {
+            observed.push(request.headers["X-Key-Scope-MCP-Token"]);
+            return new Response("{}", { status: String(url).endsWith("/key-scope") ? 404 : 422 });
+        };
+        assert.deepEqual(await validateDesearchApiKey("legacy-fixture", fixtureFetch), { ok: true });
+        assert.deepEqual(observed, ["synthetic-budget-proof", undefined]);
+    } finally {
+        restoreEnv("KEY_SCOPE_MCP_TOKEN", previous);
+    }
+});
+
+test("required key authority disables legacy credential validation on 404", async () => {
+    const previous = process.env.RETENTION_AUTHORITY_REQUIRED;
+    process.env.RETENTION_AUTHORITY_REQUIRED = "1";
+    try {
+        let checks = 0;
+        const fixtureFetch = async url => {
+            checks++;
+            assert.ok(String(url).endsWith("/key-scope"));
+            return new Response("{}", { status: 404 });
+        };
+        assert.equal((await validateDesearchApiKey("legacy-fixture", fixtureFetch)).reason, "unavailable");
+        assert.equal(checks, 1);
+    } finally {
+        restoreEnv("RETENTION_AUTHORITY_REQUIRED", previous);
+    }
+});
+
+test("the key-scope cache evicts expired entries before unexpired entries at capacity", async t => {
+    const { checkDesearchApiKey, invalidateKeyScope } = await import("../build/oauth/validate-key.js");
+    const previous = globalThis.fetch;
+    let now = 10000;
+    const keys = Array.from({ length: 4095 }, (_, index) => "capacity-fixture-" + index);
+    let completeEarlierCheck;
+    const earlier = new Promise(resolve => { completeEarlierCheck = resolve; });
+    const fetched = [];
+    t.mock.method(Date, "now", () => now);
+    globalThis.fetch = async (_, request) => {
+        const key = request.headers.Authorization;
+        fetched.push(key);
+        if (key === "capacity-fixture-earlier") await earlier;
+        return Response.json({ key_scope: "account_wide" });
+    };
+    try {
+        const earlierCheck = checkDesearchApiKey("capacity-fixture-earlier");
+        now++;
+        for (const key of keys) await checkDesearchApiKey(key);
+        completeEarlierCheck();
+        await earlierCheck;
+        now += 29_999;
+        await checkDesearchApiKey("capacity-fixture-overflow");
+        await checkDesearchApiKey(keys[0]);
+        assert.equal(fetched.filter(key => key === keys[0]).length, 1);
+    } finally {
+        globalThis.fetch = previous;
+        for (const key of [...keys, "capacity-fixture-earlier", "capacity-fixture-overflow"]) invalidateKeyScope(key);
+    }
 });

@@ -120,18 +120,18 @@ const TOOL_TITLES = {
     youtube: "YouTube",
     reddit: "Reddit",
     threads: "Threads",
-    "monitor-create": "Create Monitor",
-    "monitor-estimate": "Estimate Monitor Cost",
-    "monitor-list": "List Monitors",
-    "monitor-get": "Get Monitor",
-    "monitor-update": "Update Monitor",
-    "monitor-delete": "Delete Monitor",
-    "monitor-trigger": "Run Monitor Now",
-    "monitor-runs": "List Monitor Runs",
-    "monitor-run": "Get Monitor Run",
-    "monitor-items": "List Monitor Items",
-    "monitor-webhook-test": "Test Monitor Webhook",
-    "monitor-webhook-rotate-secret": "Rotate Monitor Webhook Secret",
+    "monitor-create": "Track Mentions: Create Monitor",
+    "monitor-estimate": "Track Mentions: Estimate Cost",
+    "monitor-list": "Track Mentions: List Monitors",
+    "monitor-get": "Track Mentions: Get Monitor",
+    "monitor-update": "Track Mentions: Update Monitor",
+    "monitor-delete": "Track Mentions: Delete Monitor",
+    "monitor-trigger": "Track Mentions: Run Now",
+    "monitor-runs": "Track Mentions: List Runs",
+    "monitor-run": "Track Mentions: Get Run",
+    "monitor-items": "Track Mentions: List Items",
+    "monitor-webhook-test": "Track Mentions: Test Webhook",
+    "monitor-webhook-rotate-secret": "Track Mentions: Rotate Webhook Secret",
 };
 
 // Every People Search, Company Search, and Monitors tool, explicitly. Tools not listed here are read-only lookups.
@@ -250,7 +250,7 @@ test("stdio initializes and lists tools", async () => {
         const xSearch = listed.tools.find((tool) => tool.name === "x-search");
         assert.deepEqual(xSearch.inputSchema.required, ["query"]);
         assert.equal(xSearch.inputSchema.properties.count.default, 20);
-        assert.equal(xSearch.inputSchema.properties.sort, undefined);
+        assert.deepEqual(xSearch.inputSchema.properties.sort.enum, ["Top", "Latest"]);
         for (const name of [
             "user",
             "start_date",
