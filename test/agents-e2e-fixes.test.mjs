@@ -92,7 +92,7 @@ test("A1: list prices of the searches, as the Console pricing table bills them",
     assert.equal(of("search-api").per_call, "$0.003 a search of 10 results, at most $0.006");
     assert.equal(of("agent-signals").per_call_usd, 0.003);
     assert.equal(of("company-enrich").per_call_usd, 0.05);
-    assert.equal(of("fetch").price, "$0.0005 a page ($0.0015 when it needs JavaScript, at most $0.0015 for a PDF)");
+    assert.equal(of("fetch").price, "$0.0005 a page ($0.0015 when it needs JavaScript, $0.001 for a PDF)");
     assert.equal(priceUsd(0.015), "$0.015");
     assert.equal(priceUsd(0.05), "$0.05");
     assert.equal(priceUsd(1), "$1.00");
