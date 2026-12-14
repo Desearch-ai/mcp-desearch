@@ -89,7 +89,7 @@ export const SEARCH_PRICES: readonly SearchPrice[] = [
     { tools: ["web-search"], price: "$0.001 a search", per_call_usd: 0.001, per_call: "$0.001 a search" },
     {
         tools: ["fetch", "extract", "web-crawl"],
-        price: "$0.0005 a page ($0.0015 when it needs JavaScript, at most $0.0015 for a PDF)",
+        price: "$0.0005 a page ($0.0015 when it needs JavaScript, $0.001 for a PDF)",
         per_call_usd: 0.0015,
         per_call: "$0.0005 a page, at most $0.0015",
     },
