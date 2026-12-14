@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Dependencies: `zod` moves from 3 to 4 (`^4.6.7`). That clears the last `npm audit` advisory (GHSA-mrhx-c7xc-m3w5), and the second copy of zod that `@modelcontextprotocol/sdk` installed for itself is gone. `tools/list` has the same tools, arguments, and JSON Schemas. Two inputs are handled differently: a string length limit now counts characters (Unicode code points) instead of UTF-16 units, so an emoji counts as one character and not two, and `webhook_url` is sent without leading or trailing spaces. An array longer than its limit is refused before its items are checked. Validation messages use zod 4's wording, for example `Too big: expected number to be <=100` where zod 3 said `Number must be less than or equal to 100`.
+- Dependencies: `zod` moves from 3 to 4 (`^4.6.7`). That clears the last `npm audit` advisory (GHSA-mrhx-c7xc-m3w5), and the second copy of zod that `@modelcontextprotocol/sdk` installed for itself is gone. `tools/list` has the same tools, arguments, and JSON Schemas. One input is handled differently: a string length limit now counts characters (Unicode code points) instead of UTF-16 units, so an emoji counts as one character and not two. An array longer than its limit is refused before its items are checked. Validation messages use zod 4's wording, for example `Too big: expected number to be <=100` where zod 3 said `Number must be less than or equal to 100`.
 
 ## 0.15.0
 

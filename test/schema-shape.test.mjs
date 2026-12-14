@@ -167,3 +167,62 @@ test("a refused input is an error that names the argument; a valid one reaches t
         await server.close();
     }
 });
+
+test("webhook_url is checked and sent exactly as given", async () => {
+    const calls = [];
+    const monitors = new Proxy(
+        {},
+        { get: (_target, name) => (name === "then" ? undefined : async (...args) => (calls.push(args), {})) }
+    );
+    const server = createDesearchMcpServer("test-key", {}, monitors, monitors, monitors);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "schema-shape", version: "0.0.1" });
+    // A URL of `length` characters with a tab inside it.
+    const withTab = (length) => "https://example.com/\t".padEnd(length, "a");
+    const accepted = [
+        "https://example.com/hook",
+        "https://example.com/a\tb",
+        "https://example.com/a\nb",
+        "https://example.com/a\r\nb",
+        " https://example.com/hook ",
+        "\thttps://example.com/hook\n",
+        "https://example.com/hook\u00a0",
+        withTab(2000),
+    ];
+    const refused = [
+        [withTab(2001), /<=2000 characters.*webhook_url/s],
+        [`${"https://example.com/".padEnd(2000, "a")} `, /<=2000 characters.*webhook_url/s],
+        ["\u00a0https://example.com/hook", /Invalid url.*webhook_url/s],
+        ["https://example.com\u00a0", /Invalid url.*webhook_url/s],
+        ["example.com/hook", /Invalid url.*webhook_url/s],
+        ["", /Invalid url.*webhook_url/s],
+    ];
+    const tools = [
+        ["monitor-create", { query: "acme" }],
+        ["monitor-update", { monitor_id: "6f1d0c9e-0d55-4b8e-9a3c-3c4d9b8e2a10" }],
+    ];
+    try {
+        await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+        for (const [name, base] of tools) {
+            for (const url of accepted) {
+                calls.length = 0;
+                const result = await client.callTool({ name, arguments: { ...base, webhook_url: url } });
+                const label = `${name} ${JSON.stringify(url).slice(0, 60)}`;
+                assert.equal(result.isError, undefined, label);
+                assert.equal(calls.length, 1, label);
+                assert.ok(JSON.stringify(calls[0]).includes(JSON.stringify(url)), `${label} is sent unchanged`);
+            }
+            for (const [url, message] of refused) {
+                calls.length = 0;
+                const result = await client.callTool({ name, arguments: { ...base, webhook_url: url } });
+                const label = `${name} ${JSON.stringify(url).slice(0, 60)}`;
+                assert.equal(result.isError, true, label);
+                assert.match(result.content[0].text, message, label);
+                assert.equal(calls.length, 0, `${label} does not reach the API`);
+            }
+        }
+    } finally {
+        await client.close();
+        await server.close();
+    }
+});

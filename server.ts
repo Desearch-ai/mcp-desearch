@@ -13,7 +13,7 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
-import { integer, labels, uuid } from "./published-schema.js";
+import { integer, labels, uuid, webUrl } from "./published-schema.js";
 import { verifyRetentionPolicy, type VerifyRetentionPolicy } from "./retention-policy.js";
 import { priceUsd, X_POST_RATE, X_RETURNED_USER_RATE } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
@@ -743,10 +743,7 @@ function monitorSettingsFields(): Record<string, z.ZodTypeAny> {
             .boolean()
             .optional()
             .describe("Write a short digest of the items each run keeps (API default false). Billed as its LLM usage plus 50%."),
-        webhook_url: z
-            .string()
-            .url()
-            .max(2000)
+        webhook_url: webUrl(2000)
             .optional()
             .describe(
                 "HTTPS URL on a public address that receives new items as signed POSTs (redirects are not followed). A new or changed URL gets a new webhook_secret, returned only in this response."

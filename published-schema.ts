@@ -43,3 +43,17 @@ export function objectOf<T extends z.ZodRawShape>(shape: T) {
 export function emailAddress(maxLength: number) {
     return z.string().email().max(maxLength).meta({ pattern: undefined });
 }
+
+/**
+ * A URL, checked and passed on exactly as given. zod 4's `z.url()` trims the value and
+ * removes tabs and line breaks inside it before it applies `.max()`, so it sends a
+ * different URL and accepts ones that are over the limit.
+ */
+export function webUrl(maxLength: number) {
+    return z
+        .stringFormat("uri", (value) => URL.canParse(value), {
+            // Only the format check: a URL over the limit keeps the message about its length.
+            error: (issue) => (issue.code === "invalid_format" ? "Invalid url" : undefined),
+        })
+        .max(maxLength);
+}
