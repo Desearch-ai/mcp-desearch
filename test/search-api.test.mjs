@@ -189,3 +189,50 @@ test("search-api maps API errors to a tool error with the status and detail", as
         assert.equal(textOf(broke), "Search API error: HTTP 402: Insufficient balance");
     });
 });
+
+test("the MCP catalog labels the legacy tools for existing customers and names their replacements", async () => {
+    await withServer(async (client) => {
+        const { tools } = await client.listTools();
+        for (const [name, replacements] of [
+            ["ai-search", ["search-api", "x-search"]],
+            ["web-links-search", ["search-api"]],
+            ["x-links-search", ["x-search"]],
+        ]) {
+            const tool = tools.find((entry) => entry.name === name);
+            assert.ok(tool, name);
+            for (const text of [tool.title, tool.description]) {
+                assert.match(text, /^Existing customers only\b/);
+                for (const replacement of replacements) assert.ok(text.includes(replacement), text);
+            }
+        }
+    });
+});
+
+test("legacy search restrictions reach the MCP user as readable zero-charge 403 errors", async () => {
+    await withServer(async (client, mock) => {
+        const web = "For web results use POST /search with summary: true.";
+        const posts = "For posts use GET /twitter.";
+        const scenarios = [
+            ["ai-search", "/desearch/ai/search", `${web} ${posts}`],
+            ["web-links-search", "/desearch/ai/search/links/web", web],
+            ["x-links-search", "/desearch/ai/search/links/twitter", posts],
+        ];
+
+        for (const [name, path, replacement] of scenarios) {
+            const detail = `AI Search is available to existing customers only. ${replacement}`;
+            mock.reply(403, { error_code: "legacy_ai_search_restricted", detail, cost_usd: 0, usage_count: 0 });
+            const denied = await client.callTool({ name, arguments: { prompt: "fixture query" } });
+            assert.equal(denied.isError, true, name);
+            const text = textOf(denied);
+            assert.ok(text.endsWith(`HTTP 403: ${detail} No charge.`), text);
+            assert.equal(mock.seen.at(-1)?.path, path);
+            assert.doesNotMatch(text, /error_code|usage_count/);
+        }
+
+        mock.reply(403, { detail: "This key cannot use the route." });
+        const unrelated = await client.callTool({ name: "x-links-search", arguments: { prompt: "fixture query" } });
+        assert.equal(unrelated.isError, true);
+        assert.match(textOf(unrelated), /HTTP 403:.*This key cannot use the route/);
+        assert.doesNotMatch(textOf(unrelated), /No charge/);
+    });
+});
