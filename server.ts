@@ -1761,7 +1761,7 @@ export function createDesearchMcpServer(
         apiKey,
         "extract",
         "Extract Page Content",
-        `Extract a public URL and return its content as plain text, markdown or HTML using Desearch. Markdown keeps headings, lists and tables. Text is the page's main content; set full_page for every section, such as opening hours or fee tables. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time (call again with offset for the rest); to find a name or a fact in a page, fetch with query is shorter. A js_required error means the page needs js: true; blocked means the site refused or showed a bot check. Preferred over web-crawl for new integrations. Cost: $0.0005 a page read ($0.0015 with js); each read is a paid call, so count it in what you told the person a task costs. API docs: https://www.desearch.ai/docs/api-reference/get-web-extract`,
+        `Extract a public URL and return its content as plain text, markdown or HTML using Desearch. Markdown keeps headings, lists and tables. Text is the page's main content; set full_page for every section, such as opening hours or fee tables. A link to a PDF returns the document's text, with no extra setting; a scan has no text and answers pdf_unreadable. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time (call again with offset for the rest); to find a name or a fact in a page, fetch with query is shorter. A js_required error means the page needs js: true; blocked means the site refused or showed a bot check. Preferred over web-crawl for new integrations. Cost: $0.0005 a page read ($0.0015 with js, at most $0.0015 for a PDF); each read is a paid call, the next part of a long one too, so count it in what you told the person a task costs. API docs: https://www.desearch.ai/docs/api-reference/get-web-extract`,
         { ...pageContentFields(), offset: pageOffset },
         async ({ url, format, js, wait, full_page, offset }) => {
             try {
@@ -2149,7 +2149,7 @@ export function createDesearchMcpServer(
         apiKey,
         "fetch",
         "Fetch Page",
-        `Read a public page as text. Pass a URL returned by search. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time: metadata.next_offset says where to continue (call again with offset). With query, only the passages that match it come back, after the page's opening lines (where a byline usually is). Cost: $0.0005 a page read; each read is a paid call, so count it in what you told the person a task costs.`,
+        `Read a public page or PDF as text. Pass a URL returned by search. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time: metadata.next_offset says where to continue (call again with offset). With query, only the passages that match it come back, after the page's opening lines (where a byline usually is). Cost: $0.0005 a page read, at most $0.0015 for a PDF; each read is a paid call, the next part of a long one too, so count it in what you told the person a task costs.`,
         {
             id: z.string().describe("URL of the page to read."),
             query: z

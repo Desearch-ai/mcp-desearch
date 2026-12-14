@@ -142,8 +142,8 @@ test("41: extract and web-crawl return a long page 20,000 characters at a time, 
         const tools = (await client.listTools()).tools;
         const extract = tools.find((tool) => tool.name === "extract");
         assert.ok("offset" in extract.inputSchema.properties);
-        assert.match(extract.description, /Cost: \$0\.0005 a page read \(\$0\.0015 with js\); each read is a paid call, so count it in what you told the person a task costs\./);
-        assert.match(tools.find((tool) => tool.name === "fetch").description, /each read is a paid call, so count it in what you told the person a task costs/);
+        assert.match(extract.description, /Cost: \$0\.0005 a page read \(\$0\.0015 with js, at most \$0\.0015 for a PDF\); each read is a paid call, the next part of a long one too, so count it in what you told the person a task costs\./);
+        assert.match(tools.find((tool) => tool.name === "fetch").description, /at most \$0\.0015 for a PDF; each read is a paid call, the next part of a long one too, so count it in what you told the person a task costs/);
     }, { extract: async () => html });
 });
 
