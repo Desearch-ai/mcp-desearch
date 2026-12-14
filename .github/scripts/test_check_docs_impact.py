@@ -64,7 +64,7 @@ def test_none_with_reason_passes(value):
     "value",
     [
         "https://github.com/Desearch-ai/desearch-landing/pull/530",
-        "http://cosmic-lab.tail3dfeb4.ts.net:5174/docs/note.md",
+        "http://example.com/docs/note.md",
         "<https://desearch.ai/docs/api-reference>",
         "https://docs.google.com/document/d/abc - docs draft for the new field",
     ],
