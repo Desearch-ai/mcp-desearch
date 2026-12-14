@@ -66,7 +66,7 @@
     ],
     "functions": {
         "api/mcp.js": {
-            "maxDuration": 60
+            "maxDuration": 120
         },
         "api/hubspot.js": {
             "maxDuration": 60
