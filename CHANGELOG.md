@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Dependencies: `zod` moves from 3 to 4 (`^4.6.7`). That clears the last `npm audit` advisory (GHSA-mrhx-c7xc-m3w5), and the second copy of zod that `@modelcontextprotocol/sdk` installed for itself is gone. `tools/list` has the same tools, arguments, and JSON Schemas. One input is handled differently: a string length limit now counts characters (Unicode code points) instead of UTF-16 units, so an emoji counts as one character and not two. An array longer than its limit is refused before its items are checked. Validation messages use zod 4's wording, for example `Too big: expected number to be <=100` where zod 3 said `Number must be less than or equal to 100`.
+
 ## 0.15.0
 
 Cursor and VS Code sign in before they connect, sign-out at the issuer, X paging and sort, People Search budget and filters, and an optional unsubscribe line for email campaigns. Tool names are unchanged (52 tools).

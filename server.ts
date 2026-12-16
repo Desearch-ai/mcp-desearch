@@ -13,6 +13,7 @@ import {
 import DesearchImport from "desearch-js";
 import { z } from "zod";
 import { recordCost, withCostMeter } from "./cost-meta.js";
+import { integer, labels, uuid, webUrl } from "./published-schema.js";
 import { verifyRetentionPolicy, type VerifyRetentionPolicy } from "./retention-policy.js";
 import { priceUsd, X_POST_RATE, X_RETURNED_USER_RATE } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
@@ -379,17 +380,13 @@ const MONITOR_WEBHOOK_TEST: ToolAnnotations = {
 
 const xPostPrice = ` Cost: ${X_POST_RATE}, from the Desearch balance.`;
 
-const optionalPostCount = z
-    .number()
-    .int()
+const optionalPostCount = integer()
     .min(1)
     .max(100)
     .optional()
     .describe("Number of posts to retrieve (1-100).");
 
-const optionalLinksCount = z
-    .number()
-    .int()
+const optionalLinksCount = integer()
     .min(10)
     .max(200)
     .optional()
@@ -416,9 +413,7 @@ function pageContentFields(): Record<string, z.ZodTypeAny> {
     };
 }
 
-const peopleTaskId = z
-    .string()
-    .uuid()
+const peopleTaskId = uuid()
     .describe("task_id returned by people-search, example: '3f1c2b9e-8d4a-4c1e-9b7a-2e5f6a7b8c9d'");
 
 const peoplePlatform = z
@@ -430,7 +425,7 @@ const peoplePlatform = z
  * filter (for example the API's nested `filters` object) would still run, and
  * bill, a search without it.
  */
-function strictArgs(shape: Record<string, z.ZodTypeAny>): z.AnyZodObject {
+function strictArgs(shape: Record<string, z.ZodTypeAny>): z.ZodObject {
     return z.object(shape).strict();
 }
 
@@ -441,9 +436,7 @@ function socialTarget(description: string) {
 }
 
 function socialCount() {
-    return z
-        .number()
-        .int()
+    return integer()
         .min(1)
         .max(100)
         .optional()
@@ -506,15 +499,15 @@ const peopleMetadataKey = new RegExp(PEOPLE_METADATA_KEY_PATTERN);
  * description states them. A new schema per field, like peopleKeywordList.
  */
 function peopleMetadata(maxKeys: number) {
-    return z.record(z.string(), z.string().max(PEOPLE_METADATA_VALUE_MAX)).superRefine((value, ctx) => {
+    return labels(z.string().max(PEOPLE_METADATA_VALUE_MAX)).superRefine((value, ctx) => {
         const keys = Object.keys(value);
         if (keys.length > maxKeys) {
-            ctx.addIssue({ code: z.ZodIssueCode.custom, message: `At most ${maxKeys} metadata keys` });
+            ctx.addIssue({ code: "custom", message: `At most ${maxKeys} metadata keys` });
         }
         for (const key of keys) {
             if (!peopleMetadataKey.test(key)) {
                 ctx.addIssue({
-                    code: z.ZodIssueCode.custom,
+                    code: "custom",
                     path: [key],
                     message: "metadata keys are 1-40 characters of a-z, 0-9, '_', '.' or '-'",
                 });
@@ -523,9 +516,7 @@ function peopleMetadata(maxKeys: number) {
     });
 }
 
-const companyTaskId = z
-    .string()
-    .uuid()
+const companyTaskId = uuid()
     .describe(
         "task_id returned by company-search or company-enrich, example: '5b33f3ee-168b-4780-9c8e-63a626781872'. A People Search task_id is not found here."
     );
@@ -574,13 +565,11 @@ const COMPANY_DATA =
 const COMPANY_RUNS =
     "The task runs in the background: poll company-search-status with the task_id to read progress and the companies delivered so far. Each company is delivered first with enrichment status partial, and the later stages (contact pages, leaders, inferred emails, email checks) fill it in until it is complete. Use company-search-pause, company-search-resume, or company-search-cancel to pause, resume, or cancel it. Do not start the same task twice; send idempotency_key so a retry returns the first task instead of charging again.";
 
-const monitorId = z
-    .string()
-    .uuid()
+const monitorId = uuid()
     .describe("monitor_id returned by monitor-create or monitor-list, example: '6f1d0c9e-0d55-4b8e-9a3c-3c4d9b8e2a10'.");
 
 function monitorRunId() {
-    return z.string().uuid().describe("run_id from monitor-runs or monitor-trigger.");
+    return uuid().describe("run_id from monitor-runs or monitor-trigger.");
 }
 
 function monitorSources() {
@@ -615,12 +604,10 @@ function monitorAccounts(description: string) {
 function monitorSourceOptions(withFilters: boolean): Record<string, z.ZodTypeAny> {
     const costly: Record<string, z.ZodTypeAny> = {
         web_count: z
-            .union([z.literal(MONITOR_WEB_COUNTS[0]), z.literal(MONITOR_WEB_COUNTS[1]), z.literal(MONITOR_WEB_COUNTS[2])])
+            .literal([...MONITOR_WEB_COUNTS])
             .optional()
             .describe("Web pages read per run: 10 (API default), 15, or 20. Sent as options.web.count."),
-        x_count: z
-            .number()
-            .int()
+        x_count: integer()
             .min(1)
             .max(MONITOR_X_COUNT_MAX)
             .optional()
@@ -637,11 +624,7 @@ function monitorSourceOptions(withFilters: boolean): Record<string, z.ZodTypeAny
             `Up to ${MONITOR_ACCOUNTS_MAX} YouTube channels to watch: an @handle, a UC... channel ID, or a channel URL, example: ['@OpenAI']. With channels, ${MONITOR_ACCOUNTS_NOTE} Sent as options.youtube.channels.`
         ),
         tiktok_count: z
-            .union([
-                z.literal(MONITOR_TIKTOK_COUNTS[0]),
-                z.literal(MONITOR_TIKTOK_COUNTS[1]),
-                z.literal(MONITOR_TIKTOK_COUNTS[2]),
-            ])
+            .literal([...MONITOR_TIKTOK_COUNTS])
             .optional()
             .describe(
                 "TikTok posts read per run: 10 (API default), 20, or 30; per account and per hashtag with tiktok_accounts or tiktok_hashtags. Billed per read, not per post (see the billing note). Sent as options.tiktok.count."
@@ -665,11 +648,7 @@ function monitorSourceOptions(withFilters: boolean): Record<string, z.ZodTypeAny
             `Facebook pages to watch, 1-${MONITOR_ACCOUNTS_MAX}: a page name, a numeric page ID, or a page URL (profile.php?id=... and /pages/Name/123... URLs are read as the ID), example: ['NASA', '100064869009429']. Required with the 'facebook' source, which has no keyword search or hashtag feed and reads only these pages (422 without any); for ads by keyword use the 'meta_ads' source. Each run reads up to 10 newest posts per page; ${MONITOR_KEPT_NOTE} Each page is one read per run ($0.003), whatever the number of posts. Sent as options.facebook.pages.`
         ),
         meta_ads_count: z
-            .union([
-                z.literal(MONITOR_META_ADS_COUNTS[0]),
-                z.literal(MONITOR_META_ADS_COUNTS[1]),
-                z.literal(MONITOR_META_ADS_COUNTS[2]),
-            ])
+            .literal([...MONITOR_META_ADS_COUNTS])
             .optional()
             .describe(
                 "Meta Ad Library ads read per run with the 'meta_ads' source: 10 (API default), 20, or 30. The search is one read per run ($0.003), whatever the count. The Ad Library is searched with the query as keywords (a brand, product, or short phrase). Sent as options.meta_ads.count."
@@ -686,9 +665,7 @@ function monitorSourceOptions(withFilters: boolean): Record<string, z.ZodTypeAny
             .max(3)
             .optional()
             .describe("Only X posts in this language, example: 'en'. Sent as options.x.lang."),
-        x_min_likes: z
-            .number()
-            .int()
+        x_min_likes: integer()
             .min(0)
             .optional()
             .describe("Only X posts with at least this many likes. Sent as options.x.min_likes."),
@@ -701,17 +678,16 @@ function monitorSourceOptions(withFilters: boolean): Record<string, z.ZodTypeAny
  * `propertyNames`/`maxProperties`, which some MCP clients do not accept.
  */
 function monitorMetadata() {
-    return z
-        .record(z.string(), z.string().max(MONITOR_METADATA_VALUE_MAX))
+    return labels(z.string().max(MONITOR_METADATA_VALUE_MAX))
         .superRefine((value, ctx) => {
             const keys = Object.keys(value);
             if (keys.length > MONITOR_METADATA_MAX_KEYS) {
-                ctx.addIssue({ code: z.ZodIssueCode.custom, message: `At most ${MONITOR_METADATA_MAX_KEYS} metadata keys` });
+                ctx.addIssue({ code: "custom", message: `At most ${MONITOR_METADATA_MAX_KEYS} metadata keys` });
             }
             for (const key of keys) {
                 if (key.length < 1 || key.length > MONITOR_METADATA_KEY_MAX) {
                     ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
+                        code: "custom",
                         path: [key],
                         message: `metadata keys are 1-${MONITOR_METADATA_KEY_MAX} characters`,
                     });
@@ -756,9 +732,7 @@ function monitorSettingsFields(): Record<string, z.ZodTypeAny> {
         sources: monitorSources().optional(),
         interval: monitorInterval().optional(),
         ...monitorSourceOptions(true),
-        min_score: z
-            .number()
-            .int()
+        min_score: integer()
             .min(0)
             .max(100)
             .optional()
@@ -769,10 +743,7 @@ function monitorSettingsFields(): Record<string, z.ZodTypeAny> {
             .boolean()
             .optional()
             .describe("Write a short digest of the items each run keeps (API default false). Billed as its LLM usage plus 50%."),
-        webhook_url: z
-            .string()
-            .url()
-            .max(2000)
+        webhook_url: webUrl(2000)
             .optional()
             .describe(
                 "HTTPS URL on a public address that receives new items as signed POSTs (redirects are not followed). A new or changed URL gets a new webhook_secret, returned only in this response."
@@ -820,7 +791,7 @@ function platformFilterList(): string {
 // and a number|string union serializes as anyOf with no type. The API uses these
 // counts as integers.
 function engagementThreshold(description: string) {
-    return z.number().int().min(0).optional().describe(description);
+    return integer().min(0).optional().describe(description);
 }
 
 function definedFields<T extends Record<string, unknown>>(fields: T): Partial<T> {
@@ -858,22 +829,26 @@ function relaxShape(shape: Record<string, z.ZodTypeAny>): Record<string, z.ZodTy
     return next;
 }
 
-function relaxInputSchema(
-    inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject
-): Record<string, z.ZodTypeAny> | z.AnyZodObject {
+/**
+ * A tool registered with a plain shape drops arguments it does not know, and its
+ * published schema says `additionalProperties: false`, as it always has. zod 4 leaves
+ * that keyword out for an object that drops unknown keys, so it is set here. A plain
+ * shape with no arguments never published it.
+ */
+function relaxInputSchema(inputSchema: Record<string, z.ZodTypeAny> | z.ZodObject): z.ZodObject {
     if (!(inputSchema instanceof z.ZodObject)) {
-        return relaxShape(inputSchema);
+        const object = z.object(relaxShape(inputSchema));
+        return Object.keys(inputSchema).length > 0 ? object.meta({ additionalProperties: false }) : object;
     }
-    const shape = relaxShape(inputSchema.shape as Record<string, z.ZodTypeAny>);
-    const object = z.object(shape);
-    const unknownKeys = (inputSchema._def as { unknownKeys?: string }).unknownKeys;
-    if (unknownKeys === "strict") {
+    const object = z.object(relaxShape(inputSchema.shape));
+    const catchall = inputSchema.def.catchall;
+    if (catchall instanceof z.ZodNever) {
         return object.strict();
     }
-    if (unknownKeys === "passthrough") {
+    if (catchall instanceof z.ZodUnknown) {
         return object.passthrough();
     }
-    return object;
+    return object.meta({ additionalProperties: false });
 }
 
 /**
@@ -1047,7 +1022,7 @@ const taskStatusOutput = z.object({
         refunded_usd: z.number().nullable(),
         settled_at: z.string().nullable(),
     }).optional(),
-}).passthrough();
+}).passthrough().meta({ additionalProperties: true });
 
 function structuredTaskStatus(value: Record<string, unknown>): ToolResult {
     return structured(value, ok(value).content);
@@ -1172,9 +1147,7 @@ export function pagePart(value: unknown, offset: number | undefined, tool: strin
 }
 
 /** Where a long page continues, for extract and web-crawl. */
-const pageOffset = z
-    .number()
-    .int()
+const pageOffset = integer()
     .min(0)
     .optional()
     .describe(`Where to start in the page's content, from an earlier answer that was cut ("Call … again with offset N"). A page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time.`);
@@ -1221,9 +1194,9 @@ function registerGuardedTool(
     name: string,
     title: string,
     description: string,
-    inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject,
+    inputSchema: Record<string, z.ZodTypeAny> | z.ZodObject,
     handler: ToolHandler,
-    outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject,
+    outputSchema?: Record<string, z.ZodTypeAny> | z.ZodObject,
     annotations: ToolAnnotations = READ_ONLY_OPEN_WORLD
 ): void {
     // SDK 1.30's tool generics blow the TypeScript instantiation limit on these
@@ -1233,8 +1206,8 @@ function registerGuardedTool(
         config: {
             title: string;
             description: string;
-            inputSchema: Record<string, z.ZodTypeAny> | z.AnyZodObject;
-            outputSchema?: Record<string, z.ZodTypeAny> | z.AnyZodObject;
+            inputSchema: Record<string, z.ZodTypeAny> | z.ZodObject;
+            outputSchema?: Record<string, z.ZodTypeAny> | z.ZodObject;
             annotations: ToolAnnotations & { title: string };
         },
         callback: ToolHandler
@@ -1351,7 +1324,7 @@ export function createDesearchMcpServer(
             tools: z
                 .array(toolIdSchema(AI_SEARCH_TOOLS))
                 .optional()
-                .default(["web", "twitter"])
+                .prefault(["web", "twitter"])
                 .describe(
                     "Source ids sent to POST /desearch/ai/search. Short ids: 'web', 'twitter', 'arxiv', 'wikipedia', 'hackernews', 'reddit'. Legacy labels such as 'Web Search', 'ArXiv Search', 'Wikipedia Search', 'Hacker News Search', and 'Reddit Search' are rewritten to those ids. Example: ['web', 'twitter']."
                 ),
@@ -1430,9 +1403,7 @@ export function createDesearchMcpServer(
                 .describe(
                     "Twitter advanced search query, example: 'from:elonmusk since:2023-01-01 min_replies:10'"
                 ),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(1)
                 .max(100)
                 .optional()
@@ -1524,9 +1495,7 @@ export function createDesearchMcpServer(
         "SERP-style web search using Desearch. Returns ranked titles, links, and snippets.",
         {
             query: z.string().describe("Search query, example: 'latest news on AI'"),
-            start: z
-                .number()
-                .int()
+            start: integer()
                 .min(0)
                 .optional()
                 .describe(
@@ -1555,13 +1524,11 @@ export function createDesearchMcpServer(
             tools: z
                 .array(toolIdSchema(WEB_LINK_TOOLS))
                 .min(1)
-                .default(["web"])
+                .prefault(["web"])
                 .describe(
                     "Sources to search. Only 'web' is accepted; other ids are rejected before the API call. 'Web Search' is accepted and rewritten to 'web'. Defaults to ['web']."
                 ),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(10)
                 .max(200)
                 .optional()
@@ -1651,9 +1618,7 @@ export function createDesearchMcpServer(
         {
             user: z.string().describe("User to search for, example: 'elonmusk'"),
             query: z.string().optional().describe("Advanced search query to filter this user's posts."),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(1)
                 .max(100)
                 .optional()
@@ -1795,13 +1760,9 @@ export function createDesearchMcpServer(
         "Get X Trends",
         "Retrieve trending topics on X (Twitter) for a location by its WOEID using Desearch. Cost: $0.15 per 1,000 trends, from the Desearch balance. The minimum request is 30 trends ($0.0045).",
         {
-            woeid: z
-                .number()
-                .int()
+            woeid: integer()
                 .describe("WOEID of the location, example: 23424977 for the United States."),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(30)
                 .max(100)
                 .optional()
@@ -1828,9 +1789,7 @@ export function createDesearchMcpServer(
                 .enum(["fast", "balanced"])
                 .optional()
                 .describe("'fast' returns results sooner; 'balanced' (API default) favors relevance."),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(10)
                 .max(20)
                 .multipleOf(5)
@@ -2157,7 +2116,7 @@ export function createDesearchMcpServer(
                 .max(300)
                 .optional()
                 .describe("Words to look for, e.g. 'author editor booking fees': returns the page's opening and the passages that match, instead of the whole page."),
-            offset: z.number().int().min(0).optional().describe("Where to start in the page's text, from metadata.next_offset of an earlier call."),
+            offset: integer().min(0).optional().describe("Where to start in the page's text, from metadata.next_offset of an earlier call."),
         },
         async ({ id, query, offset }) => {
             if (typeof id !== "string" || !/^https?:\/\//i.test(id)) {
@@ -2182,7 +2141,7 @@ export function createDesearchMcpServer(
             title: z.string(),
             text: z.string(),
             url: z.string(),
-            metadata: z.record(z.string(), z.string()).optional(),
+            metadata: labels(z.string()).optional(),
         }
     );
 
@@ -2211,18 +2170,14 @@ export function createDesearchMcpServer(
                 .describe(
                     "Who you are looking for, in plain language, example: 'Skincare creators who review sunscreen'."
                 ),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(5)
                 .max(200)
                 .optional()
                 .describe(
                     "How many qualified people to find (5-200, API default 25). The search reserves this many and bills only the people it delivers."
                 ),
-            min_score: z
-                .number()
-                .int()
+            min_score: integer()
                 .min(0)
                 .max(100)
                 .optional()
@@ -2253,27 +2208,19 @@ export function createDesearchMcpServer(
                 .describe(
                     `Your own labels for this search, example: {"campaign": "q4-outbound"}. Up to ${PEOPLE_METADATA_MAX_KEYS} keys; keys are 1-40 characters of a-z, 0-9, '_', '.', '-'; values are strings of up to ${PEOPLE_METADATA_VALUE_MAX} characters. Returned on the task; filter people-search-tasks by it. The search does not use it.`
                 ),
-            min_followers: z
-                .number()
-                .int()
+            min_followers: integer()
                 .min(0)
                 .optional()
                 .describe("Minimum follower count. x, linkedin, tiktok."),
-            max_followers: z
-                .number()
-                .int()
+            max_followers: integer()
                 .min(0)
                 .optional()
                 .describe("Maximum follower count. x, linkedin, tiktok."),
-            min_subscribers: z
-                .number()
-                .int()
+            min_subscribers: integer()
                 .min(0)
                 .optional()
                 .describe("Minimum subscriber count. youtube only."),
-            max_subscribers: z
-                .number()
-                .int()
+            max_subscribers: integer()
                 .min(0)
                 .optional()
                 .describe("Maximum subscriber count. youtube only."),
@@ -2281,9 +2228,7 @@ export function createDesearchMcpServer(
                 .boolean()
                 .optional()
                 .describe("Only verified or X Premium accounts. x only."),
-            active_within_days: z
-                .number()
-                .int()
+            active_within_days: integer()
                 .min(1)
                 .max(PEOPLE_ACTIVE_WITHIN_DAYS_MAX)
                 .optional()
@@ -2342,9 +2287,7 @@ export function createDesearchMcpServer(
                 .describe(
                     "next_cursor from the previous people-search-status call. Omit to start from the first person."
                 ),
-            limit: z
-                .number()
-                .int()
+            limit: integer()
                 .min(1)
                 .max(100)
                 .default(25)
@@ -2437,9 +2380,7 @@ export function createDesearchMcpServer(
                 .array(z.enum(PEOPLE_TASK_STATUSES))
                 .optional()
                 .describe("Only tasks in these statuses, example: ['running', 'paused']."),
-            limit: z
-                .number()
-                .int()
+            limit: integer()
                 .min(1)
                 .max(100)
                 .optional()
@@ -2479,9 +2420,7 @@ export function createDesearchMcpServer(
                 .enum(PEOPLE_PROFILE_SORTS)
                 .optional()
                 .describe("'score' (API default), 'recent', or 'audience'."),
-            limit: z
-                .number()
-                .int()
+            limit: integer()
                 .min(1)
                 .max(200)
                 .default(25)
@@ -2493,21 +2432,15 @@ export function createDesearchMcpServer(
                 .describe(
                     "Channels every person must have, example: ['email', 'instagram']. 'email' is a public email; the others are a link of that type."
                 ),
-            min_audience: z
-                .number()
-                .int()
+            min_audience: integer()
                 .min(0)
                 .optional()
                 .describe("Minimum followers (subscribers on YouTube)."),
-            max_audience: z
-                .number()
-                .int()
+            max_audience: integer()
                 .min(0)
                 .optional()
                 .describe("Maximum followers (subscribers on YouTube)."),
-            min_score: z
-                .number()
-                .int()
+            min_score: integer()
                 .min(0)
                 .max(100)
                 .optional()
@@ -2540,9 +2473,7 @@ export function createDesearchMcpServer(
         "Export People Found",
         `The people your own People Searches found, as CSV or JSON Lines text: one search (task_id), or everyone found on one platform (platform, with the same q, sort, and filters as people-profiles). Free: it reads people your earlier searches found and runs no new search. The reply is a note with the row count, then the file text cut at a row boundary to max_rows rows and ${PEOPLE_EXPORT_MAX_CHARS.toLocaleString("en-US")} characters; the note says how many rows were cut and where to get the whole file. CSV keeps its header row. The data came from public profiles and posts, with only the contacts each person lists publicly.`,
         strictArgs({
-            task_id: z
-                .string()
-                .uuid()
+            task_id: uuid()
                 .optional()
                 .describe(
                     "Export one search: the task_id returned by people-search. Omit it and set platform to export everyone your searches found on that platform."
@@ -2568,14 +2499,12 @@ export function createDesearchMcpServer(
                 .array(z.enum(PEOPLE_FILTER_CHANNELS))
                 .optional()
                 .describe("Channels every person must have, example: ['email']. 'email' is a public email; the others are a link of that type."),
-            min_audience: z.number().int().min(0).optional().describe("Minimum followers (subscribers on YouTube)."),
-            max_audience: z.number().int().min(0).optional().describe("Maximum followers (subscribers on YouTube)."),
-            min_score: z.number().int().min(0).max(100).optional().describe("Minimum fit score (0-100)."),
+            min_audience: integer().min(0).optional().describe("Minimum followers (subscribers on YouTube)."),
+            max_audience: integer().min(0).optional().describe("Maximum followers (subscribers on YouTube)."),
+            min_score: integer().min(0).max(100).optional().describe("Minimum fit score (0-100)."),
             location: z.string().max(100).optional().describe("Text in the location, example: 'united states'."),
             verified: z.boolean().optional().describe("Only verified accounts. Only X and TikTok people carry a verified flag."),
-            max_rows: z
-                .number()
-                .int()
+            max_rows: integer()
                 .min(1)
                 .max(PEOPLE_EXPORT_MAX_ROWS)
                 .default(PEOPLE_EXPORT_DEFAULT_ROWS)
@@ -2621,18 +2550,14 @@ export function createDesearchMcpServer(
                 .describe(
                     "The companies you are looking for, in plain language: what they do, where, how far along. Example: 'Series A fintech startups in Berlin building payment infrastructure'. To check only companies you name, give each one's website: 'Restrict this search to Acme (acme.com.au) and Beta (beta.co.uk). Return only those.' Only those domains are checked; companies named without a website do not restrict the search (warning scope_not_applied)."
                 ),
-            count: z
-                .number()
-                .int()
+            count: integer()
                 .min(5)
                 .max(200)
                 .optional()
                 .describe(
                     "How many companies to deliver (5-200, API default 25). Without max_cost_usd the task reserves this many and bills only the companies it delivers. With continue_from, the companies still wanted."
                 ),
-            min_score: z
-                .number()
-                .int()
+            min_score: integer()
                 .min(0)
                 .max(100)
                 .optional()
@@ -2665,9 +2590,7 @@ export function createDesearchMcpServer(
                 .describe(
                     `Search budget in USD (more than 0, up to ${COMPANY_SEARCH_MAX_BUDGET_USD}): the most this task may charge. Set it only when the user agreed to spend this amount. It must be at least what count reserves (count times the per-company price; a smaller budget is refused with HTTP 422, which gives the minimum). The whole budget is reserved (reserved_cost_usd) and the search goes on until it delivers count or spends the budget. Its search effort is billed where the companies delivered do not cover it, up to the budget, even when it finds few companies or none; the unused part is returned when the task ends. Without it, the search stops once it costs more than the companies it found pay for (cost_limit), and only the companies delivered are billed.`
                 ),
-            continue_from: z
-                .string()
-                .uuid()
+            continue_from: uuid()
                 .optional()
                 .describe(
                     "task_id of an earlier Company Search of yours that has ended, to find only new companies: this search leaves out every company that one delivered, held for review, or was told to exclude, as well as your own exclude. Send the same query and filters with count set to the companies still wanted. HTTP 409 while that task has not ended (queued, running, or paused); 404 when it is not your Company Search (a Company Enrich or People Search task_id is refused)."
@@ -2732,9 +2655,7 @@ export function createDesearchMcpServer(
                 .describe(
                     "next_cursor from the previous company-search-status call, to get only the companies delivered since then. Omit to read from the first company, each in its latest version."
                 ),
-            limit: z
-                .number()
-                .int()
+            limit: integer()
                 .min(1)
                 .max(100)
                 .default(10)
@@ -2832,9 +2753,7 @@ export function createDesearchMcpServer(
                 .array(z.enum(COMPANY_TASK_STATUSES))
                 .optional()
                 .describe("Only tasks in these statuses, example: ['running', 'paused']."),
-            limit: z
-                .number()
-                .int()
+            limit: integer()
                 .min(1)
                 .max(100)
                 .optional()
@@ -2938,7 +2857,7 @@ export function createDesearchMcpServer(
                 .array(z.enum(MONITOR_STATUSES))
                 .optional()
                 .describe("Only monitors in these statuses: 'active', 'paused'."),
-            limit: z.number().int().min(1).max(100).optional().describe("Monitors per page (1-100, API default 20)."),
+            limit: integer().min(1).max(100).optional().describe("Monitors per page (1-100, API default 20)."),
             cursor: z
                 .string()
                 .min(1)
@@ -3064,7 +2983,7 @@ export function createDesearchMcpServer(
         "A monitor's runs, newest first: trigger (schedule or manual), status (queued, running, completed, failed, cancelled) and fail_reason, the window it searched, item_count, stats per source (fetched, in_window, new, passed, error, accounts_failed and hashtags_failed: watched accounts and hashtags that could not be read; the source fails only when all of them do) and how items were screened (stats.screen: ai, by an AI classifier, or keyword when it fell back), summary, reserved_usd, and cost_usd (null until billed). Free. Returns { runs, next_cursor }; next_cursor is null on the last page.",
         strictArgs({
             monitor_id: monitorId,
-            limit: z.number().int().min(1).max(100).optional().describe("Runs per page (1-100, API default 20)."),
+            limit: integer().min(1).max(100).optional().describe("Runs per page (1-100, API default 20)."),
             cursor: z.string().min(1).max(512).optional().describe("next_cursor from the previous page."),
         }),
         async (args) => {
@@ -3113,7 +3032,7 @@ export function createDesearchMcpServer(
                 .describe(
                     "Only items from this source: 'web', 'x', 'reddit', 'youtube', 'threads', 'tiktok', 'instagram', 'facebook', 'meta_ads'."
                 ),
-            limit: z.number().int().min(1).max(200).optional().describe("Items per page (1-200, API default 50)."),
+            limit: integer().min(1).max(200).optional().describe("Items per page (1-200, API default 50)."),
             cursor: z
                 .string()
                 .regex(/^\d+$/)

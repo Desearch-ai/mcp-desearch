@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AGENTS, AGENT_IDS, basePlaybook, findAgent } from "./agents/index.js";
 import { TEMPLATE_IDS, builtInTemplate, readTemplate, templateSection, type AgentTemplate, type TemplateId } from "./agents/templates.js";
 import { AGENTS_OFF_CODE, AgentsError, type AgentsClient } from "./agents-client.js";
+import { emailAddress, integer, objectOf } from "./published-schema.js";
 import {
     AI_WRITING_OFF,
     SUGGESTED_REPLIES_OFF,
@@ -260,13 +261,11 @@ const code = (value: unknown): string | null => (typeof value === "string" && /^
  * (agent-contacts with limit 100 failed validation in the e2e, and the assistant had to retry).
  */
 const shownLimit = (most: number, fallback: number, what = "How many to show") =>
-    z
-        .number()
-        .int()
+    integer()
         .min(1)
         .transform((value) => Math.min(value, most))
         .optional()
-        .default(fallback)
+        .prefault(fallback)
         .describe(`${what}, at most ${most} (a larger number is read as ${most}). Default ${fallback}.`);
 
 /** An id such as an agent type `b2b-sales`. */
@@ -2102,7 +2101,7 @@ const OFFER_RULE =
  * Every key is optional; the service fills the defaults (balanced, must, similar) and refuses
  * anything over its limits.
  */
-const LEAD_FILTERS = z.object({
+const LEAD_FILTERS = objectOf({
     job_titles: z.array(z.string().min(1).max(80)).max(10).optional().describe("Job titles to find, e.g. 'Restaurant owner'."),
     match: z
         .enum(["precise", "balanced", "broad"])
@@ -3306,7 +3305,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const INSTRUCTION_IN_NAME =
     /\b(?:ask(?:ing)? for|attn|attention(?: of)?|c\/o|care of|forward(?:ed)? to|pass (?:it )?(?:on )?to|route to|front desk|reception|general (?:inbox|inquiries|enquiries|email|mailbox)|main (?:line|email|inbox)|contact form)\b/i;
 
-const contactSchema = z.object({
+const contactSchema = objectOf({
     platform: z
         .enum(["x", "linkedin", "youtube", "tiktok", "instagram", "telegram"])
         .optional()
@@ -3332,7 +3331,7 @@ const contactSchema = z.object({
             "True only for a company's general address (info@, hello@, reservations@) saved as itself: name is the company's name, email that address; it is saved with the role \"Company inbox\". A person's name with an instruction (\"Hai Hospitality, ask for Carl\") is never a contact."
         ),
     bio: z.string().max(2000).optional(),
-    followers: z.number().int().nonnegative().optional(),
+    followers: integer().nonnegative().optional(),
     why: z.string().max(500).optional().describe("Why this person matched, e.g. their company's signal. Kept with the contact."),
     score: z
         .number()
@@ -4462,7 +4461,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                 .describe("Where the accounts are, from the person's ask (a city or state, e.g. 'Texas'). A story found by a shortened name (Berg Hospitality Group as \"Berg\") counts only when it also says the full name, the website or this place; an account none of whose news says it is marked \"(Texas not shown)\"."),
             brands: z
                 .array(
-                    z.object({
+                    objectOf({
                         account: z.string().min(1).max(200).describe("The account as in accounts."),
                         names: z.array(z.string().min(2).max(80)).min(1).max(3).describe("Names it trades under, e.g. a restaurant group's restaurants."),
                     })
@@ -6303,18 +6302,16 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
             hourly_limit: z.number().int().min(0).max(100000).optional().describe("Messages an hour."),
             daily_limit: z.number().int().min(0).max(100000).optional().describe("Messages a day; for a mailbox, emails a day. Not on LinkedIn."),
             new_people_per_day: z.number().int().min(0).max(100000).optional().describe("New people written to a day."),
-            sending_hours: z
-                .object({ start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) })
+            sending_hours: objectOf({ start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) })
                 .optional()
                 .describe('The hours it sends in, such as {"start":"09:00","end":"17:00"}; start before end.'),
             sending_days: z.array(z.enum(DAY_NAMES)).min(1).max(7).optional().describe("The days it sends on."),
             timezone: z.string().max(64).optional().describe("The time zone of those hours, such as Europe/Berlin."),
-            linkedin: z
-                .object({
-                    invitations_per_week: z.number().int().min(0).max(100000).optional(),
-                    messages_per_week: z.number().int().min(0).max(100000).optional(),
-                    profile_visits_per_week: z.number().int().min(0).max(100000).optional(),
-                })
+            linkedin: objectOf({
+                invitations_per_week: z.number().int().min(0).max(100000).optional(),
+                messages_per_week: z.number().int().min(0).max(100000).optional(),
+                profile_visits_per_week: z.number().int().min(0).max(100000).optional(),
+            })
                 .optional()
                 .describe("LinkedIn only: weekly limits."),
             warmup: z.boolean().optional().describe("Mailboxes only: send a few warm-up emails a day so theirs land in the inbox."),
@@ -6398,7 +6395,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
             subject: z.string().max(300).optional().describe("Required for email."),
             follow_ups: z
                 .array(
-                    z.object({
+                    objectOf({
                         message: z.string().min(1).max(8000),
                         after_days: z.number().int().min(1).max(30).describe("Days after the message before it."),
                         subject: z.string().max(300).optional().describe("Email only. Default: the first subject."),
@@ -6457,7 +6454,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
                 .describe("True only when you showed the person these messages in this conversation, as the first person would read them: the subject, the first message with their opener, and each reminder with its day. Nothing is drafted without it."),
             openers: z
                 .array(
-                    z.object({
+                    objectOf({
                         contact_id: z.string().min(1).max(100).describe("The person's contact_id, from agent-contacts or agent-leads."),
                         text: z.string().min(1).max(1000).describe("That person's first line: plain text, at most 300 characters, with no { } < > and no LinkedIn member id."),
                     })
@@ -7828,7 +7825,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
             domain: z.string().min(3).max(253).describe("An available domain from agent-domains-search, e.g. tablenest-mail.com."),
             mailboxes: z
                 .array(
-                    z.object({
+                    objectOf({
                         first_name: z.string().min(1).max(60),
                         last_name: z.string().min(1).max(60),
                         username: z
@@ -7927,7 +7924,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
             domain: z.string().min(3).max(253).describe("A domain from agent-domains, e.g. tablenest-mail.com."),
             mailboxes: z
                 .array(
-                    z.object({
+                    objectOf({
                         first_name: z.string().min(1).max(50),
                         last_name: z.string().min(1).max(50),
                         username: z
@@ -8097,7 +8094,7 @@ export function registerAgentTools(register: RegisterAgentTool, client: AgentsCl
         {
             enabled: z.boolean().optional().describe("True: send it every day. False: stop it."),
             timezone: z.string().min(1).max(60).optional().describe("IANA time zone the email follows, e.g. Europe/Berlin."),
-            recipient_email: z.string().email().max(320).optional().describe("Where it goes, when not to the person's own address."),
+            recipient_email: emailAddress(320).optional().describe("Where it goes, when not to the person's own address."),
         },
         async (args: { enabled?: boolean; timezone?: string; recipient_email?: string }) => {
             const changes: Rec = {
