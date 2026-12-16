@@ -1214,6 +1214,23 @@ function fail(label: string, error: unknown): ToolResult {
     };
 }
 
+function failLegacySearch(label: string, error: unknown): ToolResult {
+    // desearch-js passes an HTTP failure through as a status followed by the response body.
+    const prefix = "HTTP 403: ";
+    if (error instanceof Error && error.message.startsWith(prefix)) {
+        try {
+            const body = JSON.parse(error.message.slice(prefix.length));
+            if (body?.error_code === "legacy_ai_search_restricted" && typeof body.detail === "string") {
+                const charge = body.cost_usd === 0 ? " No charge." : "";
+                return fail(label, `${prefix}${body.detail}${charge}`);
+            }
+        } catch {
+            // Keep ordinary non-JSON and unrelated API errors as the SDK supplied them.
+        }
+    }
+    return fail(label, error);
+}
+
 function registerGuardedTool(
     verifyPolicy: VerifyRetentionPolicy,
     server: McpServer,
@@ -1344,8 +1361,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "ai-search",
-        "AI Search",
-        "AI Search over X (Twitter) posts and web (from the Desearch index), with an optional AI summary. The older route, kept for existing users: prefer search-api for web search and x-search for X posts. Web results are capped at 20 per request.",
+        "Existing customers only · AI Search (use search-api or x-search)",
+        "Existing customers only. Use search-api for web search and x-search for X posts. This legacy tool searches X posts and the web with an optional summary. Web results are capped at 20 per request.",
         {
             prompt: z.string().describe("Question, example: 'What is the latest news on AI?'"),
             tools: z
@@ -1413,7 +1430,7 @@ export function createDesearchMcpServer(
                 };
                 return ok(presentSearchBody(await desearch.aiSearch(payload)));
             } catch (error) {
-                return fail("AI Search error", error);
+                return failLegacySearch("AI Search error", error);
             }
         }
     );
@@ -1546,8 +1563,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "web-links-search",
-        "Web Links Search",
-        "Deprecated: use search-api. Search the web for links using Desearch (POST /desearch/ai/search/links/web). Only the web source is accepted.",
+        "Existing customers only · Web Links Search (use search-api)",
+        "Existing customers only. Use search-api for web results. This legacy tool returns links and accepts only the web source.",
         {
             prompt: z
                 .string()
@@ -1579,7 +1596,7 @@ export function createDesearchMcpServer(
                     )
                 );
             } catch (error) {
-                return fail("Web Links Search error", error);
+                return failLegacySearch("Web Links Search error", error);
             }
         }
     );
@@ -1588,8 +1605,8 @@ export function createDesearchMcpServer(
         server,
         apiKey,
         "x-links-search",
-        "X Links Search",
-        "AI search for X (Twitter) post links using Desearch. Returns links from posts that match the prompt.",
+        "Existing customers only · X Links Search (use x-search)",
+        "Existing customers only. Use x-search for X posts. This legacy tool returns links from X posts that match the prompt.",
         {
             prompt: z.string().describe("Search query prompt, example: 'Bittensor subnet updates'"),
             count: optionalLinksCount,
@@ -1598,7 +1615,7 @@ export function createDesearchMcpServer(
             try {
                 return ok(await desearch.aiXLinksSearch({ prompt, count }));
             } catch (error) {
-                return fail("X Links Search error", error);
+                return failLegacySearch("X Links Search error", error);
             }
         }
     );

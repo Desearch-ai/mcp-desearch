@@ -494,14 +494,14 @@ test("phase 4 extract, web-crawl, and x-trends call the matching desearch-js met
 
 test("every listed tool has a title and annotations", async () => {
     const expected = {
-        "ai-search": "AI Search",
+        "ai-search": "Existing customers only · AI Search (use search-api or x-search)",
         "balance": "Get Balance",
         search: "Search",
         fetch: "Fetch Page",
         "x-search": "X Search",
         "web-search": "Web Search",
-        "web-links-search": "Web Links Search",
-        "x-links-search": "X Links Search",
+        "web-links-search": "Existing customers only · Web Links Search (use search-api)",
+        "x-links-search": "Existing customers only · X Links Search (use x-search)",
         "x-posts-by-urls": "Get X Posts by URLs",
         "x-post-by-id": "Get X Post by ID",
         "x-posts-by-user": "Search X Posts by User",

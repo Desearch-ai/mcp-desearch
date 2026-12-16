@@ -5,9 +5,11 @@ The `desearch` MCP server connects to the hosted Desearch endpoint `https://mcp.
 Version 0.15.0 exposes 52 tools:
 
 - `search-api`: web search on the Desearch index: ranked pages, each with the passage that best matches the query, and with `summary: true` a short answer with numbered citations.
-- `ai-search`: X posts and web (also arxiv, wikipedia, hackernews, reddit) with relevant links and an optional AI summary. The older route, kept for existing users: prefer `search-api` for web search and `x-search` for X posts. `youtube` is not a tool id.
-- `web-search`: SERP-style web search. `web-links-search`: web link search (deprecated; use `search-api`).
-- `x-search`: tweet search on X. `x-links-search`: AI search for X post links.
+- **Existing customers only · AI Search** (`ai-search`). Use `search-api` for web search and `x-search` for X posts. This legacy tool searches X posts and the web with an optional summary. The additional source IDs are `arxiv`, `wikipedia`, `hackernews` and `reddit`.
+- `web-search`: SERP-style web search.
+- **Existing customers only · Web Links Search** (`web-links-search`). Use `search-api` for web results. This legacy tool returns links and accepts only the web source.
+- `x-search`: search for posts on X.
+- **Existing customers only · X Links Search** (`x-links-search`). Use `x-search` for X posts. This legacy tool returns links from X posts that match the prompt.
 - `extract`: read a public URL as text or HTML. Prefer it over `web-crawl` (legacy route, same arguments).
 - X data tools: `x-posts-by-urls`, `x-post-by-id`, `x-posts-by-user`, `x-post-retweeters`, `x-user-posts`, `x-user-replies`, `x-post-replies`, `x-trends`.
 - `tiktok`, `facebook`, `instagram`: public posts, profiles, comments, and hashtags. Set `action` (for example `search`, `profile`, `profile_posts`, `comments`, `hashtag`) and that action's arguments. List actions return `next_cursor`: send it back unchanged as `cursor`, with the same action and target, for the next page. Facebook `search` and `hashtag` return Meta Ad Library ads. All three are read-only.
