@@ -9,6 +9,9 @@
         { "source": "/mcp/", "destination": "/api/mcp" },
         { "source": "/mcp/web", "destination": "/api/mcp-web" },
         { "source": "/mcp/web/", "destination": "/api/mcp-web" },
+        { "source": "/mcp/search", "destination": "/api/mcp-search" },
+        { "source": "/mcp/search/", "destination": "/api/mcp-search" },
+        { "source": "/.well-known/oauth-protected-resource/mcp/search", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource/mcp/web", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource", "destination": "/api/oauth-protected-resource" },
         { "source": "/.well-known/oauth-protected-resource/mcp", "destination": "/api/oauth-protected-resource-mcp" },
@@ -72,6 +75,9 @@
             "maxDuration": 120
         },
         "api/mcp-web.js": {
+            "maxDuration": 120
+        },
+        "api/mcp-search.js": {
             "maxDuration": 120
         },
         "api/hubspot.js": {

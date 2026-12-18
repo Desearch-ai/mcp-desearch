@@ -2,7 +2,7 @@
   "name": "desearch-web",
   "displayName": "Desearch Web Search",
   "version": "0.15.0",
-  "description": "Web search on the Desearch index and reading of public web pages and PDFs. Five tools: search-api, search, fetch, extract, balance. Does not search or read X or social network pages.",
+  "description": "Web search on the Desearch index and reading of public web pages and PDFs. Four tools: search-api, search, fetch, extract. Does not search or read X or social network pages.",
   "author": {
     "name": "Desearch AI",
     "url": "https://www.desearch.ai"

@@ -1,29 +1,81 @@
 /**
- * The web-only profile of this server, served at /mcp/web for connector directories
- * (the Claude directory first). Same code, same sign-in and the same Desearch API key
- * as /mcp, but only web search, page reading and the balance:
+ * Which tools each address offers (Giga 2026-12-18: no social APIs in our MCP; Desearch
+ * Agents stays for our own customers).
  *
- * - every other tool (X, social, People Search, Company Search, Monitors, Agents,
- *   ai-search) is not registered, so it is neither listed nor callable by name;
- * - the page reading tools refuse X and social network pages;
- * - search results drop links to X and social network pages, and search-api
- *   excludes their domains in the API call itself.
+ * - "customer" (/mcp and stdio, the default): Web Search (search-api, search), Extract
+ *   (extract, fetch), People Search and Company Search with the tools that follow and stop
+ *   their jobs, and the Desearch Agents tools (agent-*) where the agents service is configured.
+ * - "store" (/mcp/search): the same four products without Agents, 19 tools, for stores
+ *   (Agents tools send messages and buy domains).
+ * - "web" (/mcp/web): Web Search and Extract only, for a store that refuses the contact tools.
+ * - "legacy": every tool as before (X, social, ai-search, the old web and link tools,
+ *   web-crawl, Monitors, balance, Agents). Only for /mcp, only when the server setting
+ *   DESEARCH_MCP_LEGACY_TOOLS is 1 or true; off by default.
  *
- * The full server at /mcp is unchanged.
+ * Outside "legacy" a tool that is out is not registered, so it is neither listed nor callable
+ * by name; the page reading tools refuse X and social network pages, search results drop
+ * links to them, and search-api excludes their domains in the API call itself.
  */
 
-export type ServerProfile = "full" | "web";
+export type ServerProfile = "customer" | "store" | "web" | "legacy";
+
+export const STORE_PROFILE_PATH = "/mcp/search";
+
+/** The server setting that brings every old tool back on /mcp. Off unless 1 or true. */
+export function legacyToolsEnabled(): boolean {
+    return /^(1|true)$/i.test((process.env.DESEARCH_MCP_LEGACY_TOOLS ?? "").trim());
+}
+
+/** The profile of /mcp (and of stdio): customer, or legacy when the server setting is on. */
+export function defaultProfile(): ServerProfile {
+    return legacyToolsEnabled() ? "legacy" : "customer";
+}
+
+/** Whether a profile has the Desearch Agents tools and prompts. */
+export function profileHasAgents(profile: ServerProfile): boolean {
+    return profile === "customer" || profile === "legacy";
+}
 
 export const WEB_PROFILE_PATH = "/mcp/web";
 
-/** The only tools the web profile registers. */
+/** The only tools the web profile registers: Web Search and Extract. */
 export const WEB_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "search-api",
     "search",
     "fetch",
     "extract",
-    "balance",
 ]);
+
+/** The four products: the store profile's whole list, and the customer profile's list besides Agents. */
+export const STANDARD_PROFILE_TOOLS: ReadonlySet<string> = new Set([
+    ...WEB_PROFILE_TOOLS,
+    "people-search",
+    "people-search-status",
+    "people-search-pause",
+    "people-search-resume",
+    "people-search-cancel",
+    "people-search-tasks",
+    "people-profiles",
+    "people-search-export",
+    "company-search",
+    "company-enrich",
+    "company-search-status",
+    "company-search-pause",
+    "company-search-resume",
+    "company-search-cancel",
+    "company-search-tasks",
+]);
+
+/** Whether a profile registers a tool. Agents tools are decided by profileHasAgents. */
+export function profileHasTool(profile: ServerProfile, name: string, agentTool = false): boolean {
+    if (profile === "legacy") {
+        return true;
+    }
+    if (agentTool) {
+        return profileHasAgents(profile);
+    }
+    return (profile === "web" ? WEB_PROFILE_TOOLS : STANDARD_PROFILE_TOOLS).has(name);
+}
 
 /**
  * X and social network domains (and their short-link domains). A host matches the
@@ -54,11 +106,13 @@ export const SOCIAL_DOMAINS: readonly string[] = [
     "snapchat.com",
 ];
 
-export const WEB_PROFILE_INSTRUCTIONS =
-    "Search the public web and read web pages with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page; extract reads a page as text, markdown or HTML. This connector does not search or read X or social network pages. balance returns what the billing account can still spend in USD. Calls need a Desearch account (sign in) or API key.";
+const WEB_INSTRUCTIONS =
+    "Search the public web and read web pages with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page; extract reads a page as text, markdown or HTML. Web search and page reading do not search or read X or social network pages.";
 
-export const WEB_PROFILE_BALANCE_DESCRIPTION =
-    "What the Desearch billing account behind this sign-in or API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. The amount covers the billing account as a whole and already subtracts unsettled spend. An account without funds can return 'HTTP 402: Insufficient balance'.";
+export const WEB_PROFILE_INSTRUCTIONS = `${WEB_INSTRUCTIONS} Calls need a Desearch account (sign in) or API key.`;
+
+export const STANDARD_PROFILE_INSTRUCTIONS =
+    `${WEB_INSTRUCTIONS} People Search finds people who match a plain-language description from public profiles and posts on X, YouTube, LinkedIn and TikTok, with only the contacts they list publicly: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress and the people found, people-search-pause, people-search-resume and people-search-cancel pause, resume or cancel it, people-search-tasks lists the jobs, and people-profiles and people-search-export read the people found. Company Search finds companies on the web from a description, and Company Enrich reads the domains you send; both collect public emails, phones, social profiles and leaders, each with the page it came from: company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, company-search-pause, company-search-resume and company-search-cancel pause, resume or cancel a task, and company-search-tasks lists them. Set company-search's max_cost_usd only when the user agreed to that budget. Calls need a Desearch account (sign in) or API key.`;
 
 export const SOCIAL_PAGE_REFUSAL =
     "This connector does not read X or social network pages. Pass the URL of a page on the open web.";
