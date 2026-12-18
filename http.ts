@@ -14,7 +14,7 @@ import { wwwAuthenticate, type WwwChallenge } from "./oauth/metadata.js";
 import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { verifyRetentionPolicy } from "./retention-policy.js";
-import { WEB_PROFILE_PATH, defaultProfile, type ServerProfile } from "./web-profile.js";
+import { STORE_PROFILE_PATH, WEB_PROFILE_PATH, defaultProfile, type ServerProfile } from "./web-profile.js";
 
 export { extractDesearchApiKey };
 
@@ -83,6 +83,11 @@ function isMcpPath(pathname: string): boolean {
  */
 function isWebMcpPath(pathname: string): boolean {
     return pathname === WEB_PROFILE_PATH || pathname === "/api/mcp-web";
+}
+
+/** The store endpoint (web-profile.ts): the four products without Agents. Also under /mcp. */
+function isStoreMcpPath(pathname: string): boolean {
+    return pathname === STORE_PROFILE_PATH || pathname === "/api/mcp-search";
 }
 
 function isHealthPath(pathname: string): boolean {
@@ -496,7 +501,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
     }
 
     const webPath = isWebMcpPath(pathname);
-    if (!isMcpPath(pathname) && !webPath) {
+    const storePath = isStoreMcpPath(pathname);
+    if (!isMcpPath(pathname) && !webPath && !storePath) {
         return withCors(
             new Response(JSON.stringify({ error: "Not found" }), {
                 status: 404,
@@ -540,8 +546,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = "";
     }
 
-    // /mcp: the standard profile, or legacy when the server setting is on. /mcp/web: always web.
-    const profile: ServerProfile = webPath ? "web" : defaultProfile();
+    // /mcp: customer, or legacy when the server setting is on. /mcp/search: store. /mcp/web: web.
+    const profile: ServerProfile = webPath ? "web" : storePath ? "store" : defaultProfile();
     const server = createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, profile);
     const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,

@@ -804,7 +804,9 @@ Cursor, or any remote MCP client:
 
 ### Tools on the hosted endpoint
 
-`https://mcp.desearch.ai/mcp` offers Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search (`people-search`, `people-search-status`, `people-search-pause`, `people-search-resume`, `people-search-cancel`, `people-search-tasks`, `people-profiles`, `people-search-export`) and Company Search (`company-search`, `company-enrich`, `company-search-status`, `company-search-pause`, `company-search-resume`, `company-search-cancel`, `company-search-tasks`). Web Search and Extract do not search or read X or social network pages. Other tools are not listed and are refused when called by name. The REST API is unchanged.
+`https://mcp.desearch.ai/mcp` offers Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search (`people-search`, `people-search-status`, `people-search-pause`, `people-search-resume`, `people-search-cancel`, `people-search-tasks`, `people-profiles`, `people-search-export`), Company Search (`company-search`, `company-enrich`, `company-search-status`, `company-search-pause`, `company-search-resume`, `company-search-cancel`, `company-search-tasks`) and, for signed-in users, the Desearch Agents tools (`agent-*`). Web Search and Extract do not search or read X or social network pages. Other tools are not listed and are refused when called by name. The REST API is unchanged.
+
+`https://mcp.desearch.ai/mcp/search` is the same server, sign-in and key with the four products and without the Agents tools (19 tools).
 
 `https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with Web Search and Extract only (`search-api`, `search`, `fetch`, `extract`). Its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory).
 

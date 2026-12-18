@@ -1,28 +1,39 @@
 /**
- * Which tools this server offers (Giga 2026-12-18: no social APIs in our MCP).
+ * Which tools each address offers (Giga 2026-12-18: no social APIs in our MCP; Desearch
+ * Agents stays for our own customers).
  *
- * - "standard" (/mcp, the default): Web Search (search-api, search), Extract (extract,
- *   fetch), People Search and Company Search with the tools that follow and stop their jobs.
+ * - "customer" (/mcp and stdio, the default): Web Search (search-api, search), Extract
+ *   (extract, fetch), People Search and Company Search with the tools that follow and stop
+ *   their jobs, and the Desearch Agents tools (agent-*) where the agents service is configured.
+ * - "store" (/mcp/search): the same four products without Agents, 19 tools, for stores
+ *   (Agents tools send messages and buy domains).
  * - "web" (/mcp/web): Web Search and Extract only, for a store that refuses the contact tools.
  * - "legacy": every tool as before (X, social, ai-search, the old web and link tools,
- *   web-crawl, Monitors, Agents, balance). Only for /mcp, only when the server setting
+ *   web-crawl, Monitors, balance, Agents). Only for /mcp, only when the server setting
  *   DESEARCH_MCP_LEGACY_TOOLS is 1 or true; off by default.
  *
- * In "standard" and "web" a tool that is out is not registered, so it is neither listed nor
- * callable by name; the page reading tools refuse X and social network pages, search results
- * drop links to them, and search-api excludes their domains in the API call itself.
+ * Outside "legacy" a tool that is out is not registered, so it is neither listed nor callable
+ * by name; the page reading tools refuse X and social network pages, search results drop
+ * links to them, and search-api excludes their domains in the API call itself.
  */
 
-export type ServerProfile = "standard" | "web" | "legacy";
+export type ServerProfile = "customer" | "store" | "web" | "legacy";
+
+export const STORE_PROFILE_PATH = "/mcp/search";
 
 /** The server setting that brings every old tool back on /mcp. Off unless 1 or true. */
 export function legacyToolsEnabled(): boolean {
     return /^(1|true)$/i.test((process.env.DESEARCH_MCP_LEGACY_TOOLS ?? "").trim());
 }
 
-/** The profile of /mcp (and of stdio): standard, or legacy when the server setting is on. */
+/** The profile of /mcp (and of stdio): customer, or legacy when the server setting is on. */
 export function defaultProfile(): ServerProfile {
-    return legacyToolsEnabled() ? "legacy" : "standard";
+    return legacyToolsEnabled() ? "legacy" : "customer";
+}
+
+/** Whether a profile has the Desearch Agents tools and prompts. */
+export function profileHasAgents(profile: ServerProfile): boolean {
+    return profile === "customer" || profile === "legacy";
 }
 
 export const WEB_PROFILE_PATH = "/mcp/web";
@@ -35,7 +46,7 @@ export const WEB_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "extract",
 ]);
 
-/** The only tools the standard profile (/mcp) registers. */
+/** The four products: the store profile's whole list, and the customer profile's list besides Agents. */
 export const STANDARD_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     ...WEB_PROFILE_TOOLS,
     "people-search",
@@ -55,10 +66,13 @@ export const STANDARD_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "company-search-tasks",
 ]);
 
-/** Whether a profile registers a tool. */
-export function profileHasTool(profile: ServerProfile, name: string): boolean {
+/** Whether a profile registers a tool. Agents tools are decided by profileHasAgents. */
+export function profileHasTool(profile: ServerProfile, name: string, agentTool = false): boolean {
     if (profile === "legacy") {
         return true;
+    }
+    if (agentTool) {
+        return profileHasAgents(profile);
     }
     return (profile === "web" ? WEB_PROFILE_TOOLS : STANDARD_PROFILE_TOOLS).has(name);
 }

@@ -2,11 +2,9 @@
 
 ## Unreleased
 
-- `/mcp` (and stdio) offers only Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search and Company Search with the tools that follow and stop their jobs: 19 tools. X and social tools, `ai-search`, `web-search`, `web-links-search`, `x-links-search`, `web-crawl`, Monitors, Agents and `balance` are not registered, so they are neither listed nor callable by name. Web Search and Extract refuse and drop X and social network pages, as on `/mcp/web`. The old tools stay in the code: the server setting `DESEARCH_MCP_LEGACY_TOOLS=1` brings every one of them back on `/mcp` (off by default). The REST API is unchanged.
+- `/mcp` (and stdio) offers Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search and Company Search with the tools that follow and stop their jobs (19 tools), and the Desearch Agents tools (`agent-*`) as before. X and social tools, `ai-search`, `web-search`, `web-links-search`, `x-links-search`, `web-crawl`, Monitors and `balance` are not registered, so they are neither listed nor callable by name. Web Search and Extract refuse and drop X and social network pages. The old tools stay in the code: the server setting `DESEARCH_MCP_LEGACY_TOOLS=1` brings every one of them back on `/mcp` (off by default). The REST API is unchanged.
+- `/mcp/search` for stores: the same 19 tools without Agents. Same sign-in; `/.well-known/oauth-protected-resource/mcp/search` returns the `/mcp` metadata.
 - `/mcp/web` drops `balance`: `search-api`, `search`, `fetch`, `extract`.
-
-## Unreleased
-
 - Web only endpoint `/mcp/web` for connector directories: the same code, sign-in and key as `/mcp`, with only `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not registered there, so they are neither listed nor callable by name. `fetch` and `extract` refuse X and social network pages; `search` and `search-api` drop links to them, and `search-api` adds their domains to `exclude_domains`. `/.well-known/oauth-protected-resource/mcp/web` returns the `/mcp` metadata (one OAuth resource). Separate manifest, README and `.mcp.json` in `plugin/claude-directory`. `/mcp` is unchanged.
 
 ## 0.15.0
