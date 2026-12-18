@@ -8,6 +8,9 @@
  * - "store" (/mcp/search): the same four products without Agents, 19 tools, for stores
  *   (Agents tools send messages and buy domains).
  * - "web" (/mcp/web): Web Search and Extract only, for a store that refuses the contact tools.
+ * - "x" (/mcp/x): everything "customer" has (Agents too) plus the X read tools (X_READ_TOOLS),
+ *   for clients that use the X read tools on the hosted server. Not named
+ *   in store texts; it does not follow the legacy server setting.
  * - "legacy": every tool as before (X, social, ai-search, the old web and link tools,
  *   web-crawl, Monitors, balance, Agents). Only for /mcp, only when the server setting
  *   DESEARCH_MCP_LEGACY_TOOLS is 1 or true; off by default.
@@ -17,9 +20,11 @@
  * links to them, and search-api excludes their domains in the API call itself.
  */
 
-export type ServerProfile = "customer" | "store" | "web" | "legacy";
+export type ServerProfile = "customer" | "store" | "web" | "x" | "legacy";
 
 export const STORE_PROFILE_PATH = "/mcp/search";
+
+export const X_PROFILE_PATH = "/mcp/x";
 
 /** The server setting that brings every old tool back on /mcp. Off unless 1 or true. */
 export function legacyToolsEnabled(): boolean {
@@ -33,7 +38,7 @@ export function defaultProfile(): ServerProfile {
 
 /** Whether a profile has the Desearch Agents tools and prompts. */
 export function profileHasAgents(profile: ServerProfile): boolean {
-    return profile === "customer" || profile === "legacy";
+    return profile === "customer" || profile === "x" || profile === "legacy";
 }
 
 export const WEB_PROFILE_PATH = "/mcp/web";
@@ -66,6 +71,20 @@ export const STANDARD_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "company-search-tasks",
 ]);
 
+/** The X read tools; the x profile adds them to the customer list. */
+export const X_READ_TOOLS: ReadonlySet<string> = new Set([
+    "x-search",
+    "x-links-search",
+    "x-posts-by-urls",
+    "x-post-by-id",
+    "x-posts-by-user",
+    "x-post-retweeters",
+    "x-user-posts",
+    "x-user-replies",
+    "x-post-replies",
+    "x-trends",
+]);
+
 /** Whether a profile registers a tool. Agents tools are decided by profileHasAgents. */
 export function profileHasTool(profile: ServerProfile, name: string, agentTool = false): boolean {
     if (profile === "legacy") {
@@ -73,6 +92,9 @@ export function profileHasTool(profile: ServerProfile, name: string, agentTool =
     }
     if (agentTool) {
         return profileHasAgents(profile);
+    }
+    if (profile === "x" && X_READ_TOOLS.has(name)) {
+        return true;
     }
     return (profile === "web" ? WEB_PROFILE_TOOLS : STANDARD_PROFILE_TOOLS).has(name);
 }
@@ -113,6 +135,9 @@ export const WEB_PROFILE_INSTRUCTIONS = `${WEB_INSTRUCTIONS} Calls need a Desear
 
 export const STANDARD_PROFILE_INSTRUCTIONS =
     `${WEB_INSTRUCTIONS} People Search finds people who match a plain-language description from public profiles and posts on X, YouTube, LinkedIn and TikTok, with only the contacts they list publicly: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress and the people found, people-search-pause, people-search-resume and people-search-cancel pause, resume or cancel it, people-search-tasks lists the jobs, and people-profiles and people-search-export read the people found. Company Search finds companies on the web from a description, and Company Enrich reads the domains you send; both collect public emails, phones, social profiles and leaders, each with the page it came from: company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, company-search-pause, company-search-resume and company-search-cancel pause, resume or cancel a task, and company-search-tasks lists them. Set company-search's max_cost_usd only when the user agreed to that budget. Calls need a Desearch account (sign in) or API key.`;
+
+export const X_PROFILE_INSTRUCTIONS =
+    "The X tools read public X (Twitter) data: x-search searches posts with filters, x-links-search finds post links for a prompt, x-posts-by-urls and x-post-by-id read posts, x-posts-by-user and x-user-posts read a user's posts, x-user-replies a user's replies, x-post-replies and x-post-retweeters the replies and reposts of a post, and x-trends the trending topics for a location. Each X read is billed to the user's Desearch balance.";
 
 export const SOCIAL_PAGE_REFUSAL =
     "This connector does not read X or social network pages. Pass the URL of a page on the open web.";
