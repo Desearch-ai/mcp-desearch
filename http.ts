@@ -13,6 +13,8 @@ import { handleHubspotHttp } from "./hubspot/http.js";
 import { wwwAuthenticate, type WwwChallenge } from "./oauth/metadata.js";
 import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
+import { verifyRetentionPolicy } from "./retention-policy.js";
+import { WEB_PROFILE_PATH, type ServerProfile } from "./web-profile.js";
 
 export { extractDesearchApiKey };
 
@@ -73,6 +75,14 @@ function normalizePath(pathname: string): string {
 
 function isMcpPath(pathname: string): boolean {
     return pathname === "/mcp" || pathname === "/api/mcp";
+}
+
+/**
+ * The web-only endpoint for connector directories (web-profile.ts). It sits under /mcp so the
+ * OAuth resource `/mcp` (one sign-in, the same tokens) covers it as a path prefix.
+ */
+function isWebMcpPath(pathname: string): boolean {
+    return pathname === WEB_PROFILE_PATH || pathname === "/api/mcp-web";
 }
 
 function isHealthPath(pathname: string): boolean {
@@ -485,7 +495,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         return withCors(jsonRpcError(405, -32000, "Method not allowed.", { Allow: "GET" }));
     }
 
-    if (!isMcpPath(pathname)) {
+    const profile: ServerProfile = isWebMcpPath(pathname) ? "web" : "full";
+    if (!isMcpPath(pathname) && profile !== "web") {
         return withCors(
             new Response(JSON.stringify({ error: "Not found" }), {
                 status: 404,
@@ -529,7 +540,9 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = "";
     }
 
-    const server = createDesearchMcpServer(apiKey);
+    const server = profile === "web"
+        ? createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, "web")
+        : createDesearchMcpServer(apiKey);
     const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
     });

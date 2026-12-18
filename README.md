@@ -802,6 +802,10 @@ Cursor, or any remote MCP client:
 }
 ```
 
+### Web only endpoint
+
+`https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with only web search and page reading: `search-api`, `search`, `web-links-search`, `fetch`, `extract`, `web-crawl` and `balance`. Other tools are not listed and are refused when called by name. Page reading refuses X and social network pages, and search leaves them out of results. Connector directories list this endpoint; its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory). `https://mcp.desearch.ai/mcp` is unchanged.
+
 ### Kiro IDE
 
 1. Create an API key in the [Desearch Console](https://console.desearch.ai/api-keys) and set `DESEARCH_API_KEY` in the environment that launches Kiro.
