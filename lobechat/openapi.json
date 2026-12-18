@@ -922,7 +922,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "Authorization",
-        "description": "Your Desearch API key from https://console.desearch.ai"
+        "description": "Your Desearch API key. Create one at https://console.desearch.ai/api-keys?utm_source=lobechat&utm_medium=referral"
       }
     }
   },
