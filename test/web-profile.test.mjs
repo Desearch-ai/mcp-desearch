@@ -6,10 +6,28 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createDesearchMcpServer } from "../build/server.js";
 import { startHttpServer } from "../build/http.js";
-import { SOCIAL_DOMAINS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
+import { SOCIAL_DOMAINS, STANDARD_PROFILE_TOOLS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
 import webHandler from "../api/mcp-web.js";
 
-const WEB_TOOLS = ["balance", "extract", "fetch", "search", "search-api"];
+const WEB_TOOLS = ["extract", "fetch", "search", "search-api"];
+const CONTACT_TOOLS = [
+    "company-enrich",
+    "company-search",
+    "company-search-cancel",
+    "company-search-pause",
+    "company-search-resume",
+    "company-search-status",
+    "company-search-tasks",
+    "people-profiles",
+    "people-search",
+    "people-search-cancel",
+    "people-search-export",
+    "people-search-pause",
+    "people-search-resume",
+    "people-search-status",
+    "people-search-tasks",
+];
+const STANDARD_TOOLS = [...WEB_TOOLS, ...CONTACT_TOOLS].sort();
 
 // Every tool that /mcp has and /mcp/web must neither list nor run.
 const LEFT_OUT = [
@@ -30,12 +48,7 @@ const LEFT_OUT = [
     "youtube",
     "reddit",
     "threads",
-    "people-search",
-    "people-profiles",
-    "people-search-export",
-    "company-search",
-    "company-enrich",
-    "company-search-status",
+    "balance",
     "monitor-create",
     "monitor-items",
     "agent-start",
@@ -43,8 +56,8 @@ const LEFT_OUT = [
 
 const standardPolicy = async () => ({ kind: "standard" });
 
-function webServer(client, agents) {
-    return createDesearchMcpServer("test-key", client, undefined, undefined, undefined, agents, standardPolicy, "web");
+function webServer(client, agents, profile = "web") {
+    return createDesearchMcpServer("test-key", client, undefined, undefined, undefined, agents, standardPolicy, profile);
 }
 
 async function connect(server, fn) {
@@ -65,6 +78,21 @@ function textOf(result) {
 
 const fakeAgents = new Proxy({}, { get: () => async () => ({}) });
 
+test("standard profile (/mcp) lists only Web Search, Extract, People Search and Company Search", async () => {
+    await connect(webServer({}, fakeAgents, "standard"), async (client) => {
+        const { tools } = await client.listTools();
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), STANDARD_TOOLS);
+        assert.deepEqual([...STANDARD_PROFILE_TOOLS].sort(), STANDARD_TOOLS);
+        const text = JSON.stringify(tools);
+        assert.doesNotMatch(text, /web-crawl|web-search|monitor|agent-|x-search|ai-search|Track mentions/);
+        assert.deepEqual((await client.listPrompts()).prompts, []);
+        const info = client.getInstructions() ?? "";
+        assert.doesNotMatch(info, /monitor|agent|ai-search|x-search|balance returns|Threads|Reddit/i);
+        assert.match(info, /People Search/);
+        assert.match(info, /do not search or read X or social network pages/);
+    });
+});
+
 test("web profile lists only the web tools, even with the agents service configured", async () => {
     await connect(webServer({}, fakeAgents), async (client) => {
         const { tools } = await client.listTools();
@@ -76,15 +104,15 @@ test("web profile lists only the web tools, even with the agents service configu
         assert.deepEqual(prompts.prompts, []);
         const info = client.getInstructions() ?? "";
         assert.doesNotMatch(info, /People Search|Company Search|tiktok|monitor/i);
-        assert.match(info, /does not search or read X or social network pages/);
+        assert.match(info, /do not search or read X or social network pages/);
     });
 });
 
-test("web profile refuses every left-out tool called by name, before any API call", async () => {
+for (const [profile, refused] of [["standard", LEFT_OUT], ["web", [...LEFT_OUT, ...CONTACT_TOOLS]]]) test(`${profile} profile refuses every left-out tool called by name, before any API call`, async () => {
     const calls = [];
     const spy = new Proxy({}, { get: (_t, method) => async () => { calls.push(method); return {}; } });
-    await connect(webServer(spy, fakeAgents), async (client) => {
-        for (const name of LEFT_OUT) {
+    await connect(webServer(spy, fakeAgents, profile), async (client) => {
+        for (const name of refused) {
             let result;
             try {
                 result = await client.callTool({ name, arguments: { query: "x", prompt: "x" } });
@@ -99,10 +127,11 @@ test("web profile refuses every left-out tool called by name, before any API cal
     assert.deepEqual(calls, []);
 });
 
-test("full profile still lists the left-out tools", async () => {
-    await connect(createDesearchMcpServer("test-key", {}, undefined, undefined, undefined, null, standardPolicy), async (client) => {
+test("legacy profile (server setting on) still lists every old tool", async () => {
+    await connect(createDesearchMcpServer("test-key", {}, undefined, undefined, undefined, null, standardPolicy, "legacy"), async (client) => {
         const names = new Set((await client.listTools()).tools.map((tool) => tool.name));
-        for (const name of LEFT_OUT.filter((n) => !n.startsWith("agent-"))) {
+        assert.equal(names.size, 52);
+        for (const name of [...LEFT_OUT.filter((n) => !n.startsWith("agent-")), ...CONTACT_TOOLS]) {
             assert.ok(names.has(name), name);
         }
         for (const name of WEB_TOOLS) {
@@ -141,7 +170,7 @@ test("social URL matching covers subdomains, bare hosts and userinfo tricks", ()
     }
 });
 
-test("web profile page reading refuses X and social pages without calling the API", async () => {
+for (const profile of ["web", "standard"]) test(`${profile} profile page reading refuses X and social pages without calling the API`, async () => {
     const calls = [];
     const fake = {
         async extract(payload) {
@@ -153,7 +182,7 @@ test("web profile page reading refuses X and social pages without calling the AP
             return { content: "Open web page text." };
         },
     };
-    await connect(webServer(fake, null), async (client) => {
+    await connect(webServer(fake, null, profile), async (client) => {
         for (const [name, args] of [
             ["fetch", { id: "https://x.com/desearch_ai/status/1" }],
             ["extract", { url: "https://www.linkedin.com/in/someone" }],
@@ -174,7 +203,7 @@ test("web profile page reading refuses X and social pages without calling the AP
     assert.deepEqual(calls, [["extract", "https://desearch.ai/"], ["extract", "https://desearch.ai/"]]);
 });
 
-test("full profile page reading is unchanged for social URLs", async () => {
+test("legacy profile page reading is unchanged for social URLs", async () => {
     const calls = [];
     const fake = {
         async extract(payload) {
@@ -182,7 +211,7 @@ test("full profile page reading is unchanged for social URLs", async () => {
             return { content: "text" };
         },
     };
-    await connect(createDesearchMcpServer("test-key", fake, undefined, undefined, undefined, null, standardPolicy), async (client) => {
+    await connect(createDesearchMcpServer("test-key", fake, undefined, undefined, undefined, null, standardPolicy, "legacy"), async (client) => {
         const result = await client.callTool({ name: "extract", arguments: { url: "https://x.com/a" } });
         assert.equal(result.isError, undefined);
     });
@@ -267,11 +296,24 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
             assert.equal(response.status, 200);
             return (await response.json()).result.tools.map((tool) => tool.name).sort();
         };
-        assert.deepEqual(await list("/mcp/web"), WEB_TOOLS);
-        assert.deepEqual(await list("/mcp/web/"), WEB_TOOLS);
-        const full = await list("/mcp");
-        assert.ok(full.length > WEB_TOOLS.length);
-        assert.ok(full.includes("x-search") && full.includes("people-search") && full.includes("company-search"));
+        // The server setting is read per request: off is the default, on brings the old tools back on /mcp only.
+        const previous = process.env.DESEARCH_MCP_LEGACY_TOOLS;
+        try {
+            delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
+            assert.deepEqual(await list("/mcp/web"), WEB_TOOLS);
+            assert.deepEqual(await list("/mcp/web/"), WEB_TOOLS);
+            assert.deepEqual(await list("/mcp"), STANDARD_TOOLS);
+            process.env.DESEARCH_MCP_LEGACY_TOOLS = "0";
+            assert.deepEqual(await list("/mcp"), STANDARD_TOOLS);
+            process.env.DESEARCH_MCP_LEGACY_TOOLS = "1";
+            const full = await list("/mcp");
+            assert.ok(full.length >= 52);
+            assert.ok(full.includes("x-search") && full.includes("balance") && full.includes("monitor-create"));
+            assert.deepEqual(await list("/mcp/web"), WEB_TOOLS);
+        } finally {
+            if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
+            else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
+        }
 
         // A key is sent, so the call passes the 401 gate and reaches the tool lookup.
         const called = await fetch(`${base}/mcp/web`, {

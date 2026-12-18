@@ -304,7 +304,7 @@ test("compiled MCP HTTP aliases and stdio keep API calls bound to their caller",
     const transport = new StdioClientTransport({
         command: process.execPath,
         args: ["build/index.js"],
-        env: { DESEARCH_API_KEY: alpha.key, DESEARCH_API_BASE: api.base },
+        env: { DESEARCH_API_KEY: alpha.key, DESEARCH_API_BASE: api.base, DESEARCH_MCP_LEGACY_TOOLS: process.env.DESEARCH_MCP_LEGACY_TOOLS ?? "" },
         stderr: "pipe",
     });
     const client = new Client({ name: "isolation-test", version: "1.0" });

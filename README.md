@@ -802,9 +802,11 @@ Cursor, or any remote MCP client:
 }
 ```
 
-### Web only endpoint
+### Tools on the hosted endpoint
 
-`https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with only web search and page reading: `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not listed and are refused when called by name. Page reading refuses X and social network pages, and search leaves them out of results. Connector directories list this endpoint; its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory). `https://mcp.desearch.ai/mcp` is unchanged.
+`https://mcp.desearch.ai/mcp` offers Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search (`people-search`, `people-search-status`, `people-search-pause`, `people-search-resume`, `people-search-cancel`, `people-search-tasks`, `people-profiles`, `people-search-export`) and Company Search (`company-search`, `company-enrich`, `company-search-status`, `company-search-pause`, `company-search-resume`, `company-search-cancel`, `company-search-tasks`). Web Search and Extract do not search or read X or social network pages. Other tools are not listed and are refused when called by name. The REST API is unchanged.
+
+`https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with Web Search and Extract only (`search-api`, `search`, `fetch`, `extract`). Its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory).
 
 ### Kiro IDE
 

@@ -14,7 +14,7 @@ import { wwwAuthenticate, type WwwChallenge } from "./oauth/metadata.js";
 import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { verifyRetentionPolicy } from "./retention-policy.js";
-import { WEB_PROFILE_PATH, type ServerProfile } from "./web-profile.js";
+import { WEB_PROFILE_PATH, defaultProfile, type ServerProfile } from "./web-profile.js";
 
 export { extractDesearchApiKey };
 
@@ -495,8 +495,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         return withCors(jsonRpcError(405, -32000, "Method not allowed.", { Allow: "GET" }));
     }
 
-    const profile: ServerProfile = isWebMcpPath(pathname) ? "web" : "full";
-    if (!isMcpPath(pathname) && profile !== "web") {
+    const webPath = isWebMcpPath(pathname);
+    if (!isMcpPath(pathname) && !webPath) {
         return withCors(
             new Response(JSON.stringify({ error: "Not found" }), {
                 status: 404,
@@ -540,9 +540,9 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = "";
     }
 
-    const server = profile === "web"
-        ? createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, "web")
-        : createDesearchMcpServer(apiKey);
+    // /mcp: the standard profile, or legacy when the server setting is on. /mcp/web: always web.
+    const profile: ServerProfile = webPath ? "web" : defaultProfile();
+    const server = createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, profile);
     const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
     });

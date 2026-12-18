@@ -12,7 +12,6 @@ Remote MCP server: `https://mcp.desearch.ai/mcp/web` (Streamable HTTP). Sign in 
 | `search` | Web search that returns titles and links. |
 | `fetch` | Reads a public web page or PDF as text, in parts for long pages. |
 | `extract` | Reads a public web page or PDF as text, markdown or HTML. |
-| `balance` | Shows what your Desearch account can still spend, in US dollars. Free. |
 
 All tools are read only.
 

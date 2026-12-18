@@ -64,7 +64,7 @@
     "scripts": {
         "build": "tsc && node -e \"require('fs').chmodSync('build/index.js', '755')\"",
         "start:http": "node build/index.js --http",
-        "test": "npm run build && DESEARCH_AGENT_START_CHECK_MS=0 DESEARCH_AGENT_POLL_MS=0 node --test test/*.test.mjs",
+        "test": "npm run build && DESEARCH_MCP_LEGACY_TOOLS=1 DESEARCH_AGENT_START_CHECK_MS=0 DESEARCH_AGENT_POLL_MS=0 node --test test/*.test.mjs",
         "inspector": "npx @modelcontextprotocol/inspector build/index.js",
         "prepare": "npm run build",
         "prepublishOnly": "npm run build"

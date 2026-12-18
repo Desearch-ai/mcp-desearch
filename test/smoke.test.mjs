@@ -211,6 +211,7 @@ test("stdio initializes and lists tools", async () => {
         args: ["build/index.js"],
         env: {
             ...getDefaultEnvironment(),
+            DESEARCH_MCP_LEGACY_TOOLS: process.env.DESEARCH_MCP_LEGACY_TOOLS ?? "",
             DESEARCH_API_KEY: "test-key",
         },
         stderr: "pipe",
