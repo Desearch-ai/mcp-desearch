@@ -1,0 +1,660 @@
+{
+  "api": [
+    {
+      "description": "Search the web and get a page of results with titles, links and snippets.",
+      "name": "webSearch",
+      "parameters": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "The search query string, e.g., 'latest news on AI'. An empty or whitespace-only query returns 422 and is not charged.",
+            "title": "Query"
+          },
+          "start": {
+            "type": "integer",
+            "maximum": 100,
+            "minimum": 0,
+            "description": "How many results to skip, for pagination. Any offset works, with no rounding: 0 (default) returns results from the 1st, 10 from the 11th, 20 from the 21st, and so on. Each request returns up to 20 results, and a page can hold fewer while more follow: for the next page, set start to this start plus the number of results returned. Must be between 0 and 100. A value outside that range returns 422 and is not charged.",
+            "default": 0,
+            "title": "Start"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Read a public web page or PDF and return its content as text, markdown or HTML.",
+      "name": "extractPage",
+      "parameters": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL to extract content from",
+            "title": "Url"
+          },
+          "format": {
+            "enum": [
+              "html",
+              "text",
+              "markdown"
+            ],
+            "type": "string",
+            "description": "Format of the content to be returned: 'text', 'markdown' or 'html'. Default is 'text'. 'text' is sent as text/plain, 'markdown' as text/markdown and 'html' as text/html.",
+            "default": "text",
+            "title": "Format"
+          },
+          "js": {
+            "enum": [
+              "true",
+              "false"
+            ],
+            "type": "string",
+            "description": "Render the page with a headless browser before extracting content. Use for SPAs or pages whose body is populated by JavaScript. Must be exactly `true` or `false` (case-sensitive); enables a separate billing tier when set to `true`. A PDF does not need it and has its own price.",
+            "default": "false",
+            "title": "Js"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 30000,
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional extra wait in milliseconds after the page loads. Only applied when ``js=true``.",
+            "title": "Wait"
+          },
+          "full_page": {
+            "enum": [
+              "true",
+              "false"
+            ],
+            "type": "string",
+            "description": "With `format=text`, return all visible text of the page instead of its main content. Must be exactly `true` or `false`. Applies only to `format=text`; `markdown` picks the main content or the whole page itself.",
+            "default": "false",
+            "title": "Full Page"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Start a Company Search from a plain-language description. Returns a task_id; read the companies with getCompanySearchResults.",
+      "name": "companySearch",
+      "parameters": {
+        "properties": {
+          "_requestBody": {
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 3,
+                "title": "Query",
+                "description": "The companies you are looking for, in plain language: what they do, where, how far along. To check only companies you name, give their websites (\"Restrict this search to Acme (acme.com.au) and Beta (beta.co.uk)\"): only those domains are checked."
+              },
+              "count": {
+                "type": "integer",
+                "maximum": 200,
+                "minimum": 5,
+                "title": "Count",
+                "description": "How many companies to deliver. By default the task reserves this many at the route price and bills only delivered companies. Setting `max_cost_usd` opts into effort billing.",
+                "default": 25
+              },
+              "min_score": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Min Score",
+                "description": "Only deliver companies with at least this fit score (0-100)."
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "maxItems": 1000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Exclude",
+                "description": "Companies to leave out, as domains or URLs, for example ones you already contacted. Each is reduced to its host without `www.`. Up to 1,000.",
+                "examples": [
+                  [
+                    "stripe.com",
+                    "https://www.adyen.com/"
+                  ]
+                ]
+              },
+              "max_cost_usd": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "maximum": 100,
+                    "exclusiveMinimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Max Cost Usd",
+                "description": "Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free.",
+                "examples": [
+                  5
+                ]
+              },
+              "continue_from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Continue From",
+                "description": "The `task_id` of an earlier Company Search of yours that has ended: this search leaves out every company that one delivered, held for review or was told to exclude, so it only finds new ones. Give the request again (its `query` and filters) with the `count` still wanted."
+              },
+              "roles": {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "ceo",
+                    "founder",
+                    "cto",
+                    "cfo",
+                    "coo",
+                    "cmo",
+                    "president",
+                    "owner",
+                    "managing_director",
+                    "editor",
+                    "author",
+                    "partner"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1,
+                "title": "Roles",
+                "description": "Roles guide enrichment. A company can be delivered without a match. For Company Search, include `requested_role` in `filters.require` to require an exact match. Choose from `ceo`, `founder`, `cto`, `cfo`, `coo`, `cmo`, `president`, `owner`, `managing_director`. A managing director counts as `ceo` for the legacy `leader` filter when `ceo` is asked for. For a blog, a publication or another content site, `editor` (its editor, editor-in-chief or head of content) and `author` (writers its pages name, including an article's byline) find the people to pitch content to. For an investment fund, `partner` (General, Managing or Venture Partner, Principal) finds the people who invest.",
+                "default": [
+                  "ceo",
+                  "founder",
+                  "cto",
+                  "cfo"
+                ]
+              },
+              "infer_emails": {
+                "type": "boolean",
+                "title": "Infer Emails",
+                "description": "Guess leaders' emails from the company's address pattern (for example `first.last`), learned from the addresses found on its site. Inferred emails say `source: inferred` and a `confidence`.",
+                "default": true
+              },
+              "verify_emails": {
+                "type": "boolean",
+                "title": "Verify Emails",
+                "description": "Check every email: syntax, mail server (MX) and, for inferred ones, a web search; the addresses a result delivers (verified leaders' and the company's main one) also get a mailbox check. Each email then has a `verification`. Turn off to finish sooner without it.",
+                "default": true
+              },
+              "filters": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "countries": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "maxItems": 20
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Countries",
+                        "description": "Where the companies should be: ISO 3166-1 alpha-2 codes (`DE`) or country names. Scoring treats them as a location criterion. Up to 20."
+                      },
+                      "require": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "email",
+                                "phone",
+                                "linkedin",
+                                "leader",
+                                "leader_email",
+                                "requested_role",
+                                "reachable"
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Require",
+                        "description": "Only deliver companies that have all of these: `email`, `phone`, `linkedin` (the company's LinkedIn page), `leader` (a verified leader, including role substitutes), `requested_role` (a verified person at this company in at least one exact requested role, excluding substitutes and roles added by planning), `leader_email` (a leader with a usable email, on the exact match when combined with `requested_role`), `reachable` (at least one way to write to them: an email for the company or its contact, the contact's LinkedIn profile, or the company's X account). A company is published once the stage that can show them has run (`email`, `phone`, `linkedin`: the contact pages; `leader` and `requested_role`: the leaders; `leader_email` and `reachable`: the email checks). A rejected company contributes no result units. Budgeted search effort still applies."
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "title": "CompanySearchFilters"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "metadata": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "propertyNames": {
+                      "pattern": "^[a-z0-9_.-]{1,40}$"
+                    },
+                    "type": "object",
+                    "maxProperties": 10
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Metadata",
+                "description": "Your own labels for this task, e.g. the workspace or campaign it belongs to. At most 10 keys; keys are 1-40 characters of a-z, 0-9, '_', '.' or '-'; values are strings of at most 200 characters. Returned as `metadata` on the task and usable as a filter on `GET /desearch/companies/tasks` (`metadata.<key>=<value>`). Never used by the task itself.",
+                "examples": [
+                  {
+                    "campaign": "q4",
+                    "workspace_id": "ws_42"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "query"
+            ],
+            "title": "CompanySearchRequest",
+            "description": "Find companies from a description and collect their public contact data.",
+            "example": {
+              "count": 25,
+              "exclude": [
+                "stripe.com"
+              ],
+              "filters": {
+                "countries": [
+                  "DE"
+                ],
+                "require": [
+                  "email"
+                ]
+              },
+              "metadata": {
+                "campaign": "q4"
+              },
+              "min_score": 60,
+              "query": "Series A fintech startups in Berlin building payment infrastructure",
+              "roles": [
+                "ceo",
+                "founder",
+                "cto",
+                "cfo"
+              ]
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Read the companies found by a Company Search task. Call again after a few seconds while the task is still running.",
+      "name": "getCompanySearchResults",
+      "parameters": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The `task_id` returned when the task was created.",
+            "examples": [
+              "5b33f3ee-168b-4780-9c8e-63a626781872"
+            ],
+            "title": "Task Id"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "next_cursor from the previous page",
+            "title": "Cursor"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 500,
+            "minimum": 1,
+            "default": 100,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Start a People Search for LinkedIn profiles from a plain-language description of the people and their role. Returns a task_id; read the profiles with getPeopleSearchResults.",
+      "name": "peopleSearch",
+      "parameters": {
+        "properties": {
+          "_requestBody": {
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 3,
+                "title": "Query",
+                "description": "Who you are looking for, in plain language."
+              },
+              "count": {
+                "type": "integer",
+                "maximum": 200,
+                "minimum": 5,
+                "title": "Count",
+                "description": "How many qualified profiles to find. The search reserves this many at the route price and bills only the profiles it delivers; a search that finds none is free (unless it has a budget, `max_cost_usd`).",
+                "default": 25
+              },
+              "min_score": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Min Score",
+                "description": "Only return profiles with at least this fit score (0-100)."
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "maxItems": 1000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Exclude",
+                "description": "Handles to leave out, for example people you already contacted. Up to 1,000 handles."
+              },
+              "max_cost_usd": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "maximum": 100,
+                    "exclusiveMinimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Max Cost Usd",
+                "description": "Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free.",
+                "examples": [
+                  2
+                ]
+              },
+              "metadata": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "propertyNames": {
+                      "pattern": "^[a-z0-9_.-]{1,40}$"
+                    },
+                    "type": "object",
+                    "maxProperties": 10
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Metadata",
+                "description": "Your own labels for this search, e.g. the workspace or campaign it belongs to. At most 10 keys; keys are 1-40 characters of a-z, 0-9, '_', '.' or '-'; values are strings of at most 200 characters. Returned as `metadata` on the task and usable as a filter on `GET /desearch/people/tasks` (`metadata.<key>=<value>`). Never used by the search itself.",
+                "examples": [
+                  {
+                    "campaign": "q4-outbound",
+                    "workspace_id": "ws_42"
+                  }
+                ]
+              },
+              "filters": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "require_contact": {
+                        "type": "boolean",
+                        "title": "Require Contact",
+                        "description": "Require a public email or phone in the member's About section. Unread profiles, headlines, posts and links alone do not qualify. No private contact lookup is performed.",
+                        "default": false
+                      },
+                      "min_followers": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Min Followers",
+                        "description": "Minimum LinkedIn follower count."
+                      },
+                      "max_followers": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Max Followers",
+                        "description": "Maximum LinkedIn follower count."
+                      },
+                      "countries": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Countries",
+                        "description": "Countries the people are in, e.g. ['US', 'United Kingdom']. A result's profile has to show the place (its location, headline, bio or a flag; for creators also writing mostly in a script only that country uses, such as Georgian): one that is somewhere else, or shows no place, is left out. A place the query names (\"designers based in Latvia\") is checked the same way."
+                      },
+                      "keywords": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Keywords",
+                        "description": "Words that should appear in posts, headlines or about sections."
+                      },
+                      "exclude_keywords": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Exclude Keywords",
+                        "description": "Leave out profiles that mention these words."
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "title": "LinkedInProfileSearchFilters"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "query"
+            ],
+            "title": "LinkedInProfileSearchRequest",
+            "description": "Find LinkedIn members by what they post and by their role.",
+            "example": {
+              "count": 25,
+              "filters": {
+                "countries": [
+                  "United States",
+                  "United Kingdom"
+                ]
+              },
+              "query": "Heads of sales at fintech startups who post about outbound"
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Read the profiles found by a People Search task. Call again after a few seconds while the task is still running.",
+      "name": "getPeopleSearchResults",
+      "parameters": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The `task_id` returned when the search was created.",
+            "examples": [
+              "5b33f3ee-168b-4780-9c8e-63a626781872"
+            ],
+            "title": "Task Id"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "next_cursor from the previous page",
+            "title": "Cursor"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 500,
+            "minimum": 1,
+            "default": 100,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "author": "Desearch",
+  "homepage": "https://desearch.ai/?utm_source=lobechat&utm_medium=referral",
+  "identifier": "desearch",
+  "meta": {
+    "avatar": "🔎",
+    "description": "Search the web, extract page content, and find companies and people with Desearch Web Search, Extract, Company Search and People Search.",
+    "tags": [
+      "web",
+      "search",
+      "company",
+      "people"
+    ],
+    "title": "Desearch"
+  },
+  "openapi": "https://raw.githubusercontent.com/Desearch-ai/mcp-desearch/main/lobechat/openapi.json",
+  "settings": {
+    "properties": {
+      "ApiKeyAuth": {
+        "description": "Create a key at https://console.desearch.ai/api-keys?utm_source=lobechat&utm_medium=referral",
+        "format": "password",
+        "title": "Desearch API key",
+        "type": "string"
+      }
+    },
+    "type": "object",
+    "required": [
+      "ApiKeyAuth"
+    ]
+  },
+  "systemRole": "Use webSearch for current web results and extractPage to read a page. companySearch and peopleSearch start a background task and return a task_id: wait a few seconds, then read results with getCompanySearchResults or getPeopleSearchResults, and call again while the task is still running. Cite the links you use.",
+  "type": "default",
+  "version": "1"
+}
