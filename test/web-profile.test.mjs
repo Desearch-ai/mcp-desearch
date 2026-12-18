@@ -9,7 +9,7 @@ import { startHttpServer } from "../build/http.js";
 import { SOCIAL_DOMAINS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
 import webHandler from "../api/mcp-web.js";
 
-const WEB_TOOLS = ["balance", "extract", "fetch", "search", "search-api", "web-crawl", "web-links-search"];
+const WEB_TOOLS = ["balance", "extract", "fetch", "search", "search-api"];
 
 // Every tool that /mcp has and /mcp/web must neither list nor run.
 const LEFT_OUT = [
@@ -22,6 +22,8 @@ const LEFT_OUT = [
     "x-user-posts",
     "x-trends",
     "web-search",
+    "web-links-search",
+    "web-crawl",
     "tiktok",
     "facebook",
     "instagram",
@@ -156,7 +158,6 @@ test("web profile page reading refuses X and social pages without calling the AP
             ["fetch", { id: "https://x.com/desearch_ai/status/1" }],
             ["extract", { url: "https://www.linkedin.com/in/someone" }],
             ["extract", { url: "instagram.com/someone" }],
-            ["web-crawl", { url: "https://www.tiktok.com/@someone" }],
         ]) {
             const result = await client.callTool({ name, arguments: args });
             assert.equal(result.isError, true, name);
@@ -188,7 +189,7 @@ test("full profile page reading is unchanged for social URLs", async () => {
     assert.deepEqual(calls, ["https://x.com/a"]);
 });
 
-test("web profile search and web-links-search drop X and social links", async () => {
+test("web profile search drops X and social links", async () => {
     const fake = {
         async webSearch() {
             return {
@@ -199,22 +200,10 @@ test("web profile search and web-links-search drop X and social links", async ()
                 ],
             };
         },
-        async aiWebLinksSearch() {
-            return {
-                search_results: [
-                    { title: "Docs", link: "https://desearch.ai/docs" },
-                    { title: "Thread", link: "https://www.reddit.com/r/x/comments/1" },
-                ],
-            };
-        },
     };
     await connect(webServer(fake, null), async (client) => {
         const search = await client.callTool({ name: "search", arguments: { query: "desearch" } });
         assert.deepEqual(search.structuredContent.results.map((r) => r.url), ["https://desearch.ai/"]);
-        const links = await client.callTool({ name: "web-links-search", arguments: { prompt: "desearch" } });
-        const text = textOf(links);
-        assert.match(text, /desearch\.ai\/docs/);
-        assert.doesNotMatch(text, /reddit\.com/);
     });
 });
 

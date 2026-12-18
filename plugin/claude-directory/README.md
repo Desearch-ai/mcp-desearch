@@ -10,10 +10,8 @@ Remote MCP server: `https://mcp.desearch.ai/mcp/web` (Streamable HTTP). Sign in 
 | --- | --- |
 | `search-api` | Web search on the Desearch index: ranked pages with the passage that best matches the query, and an optional short answer with numbered citations. |
 | `search` | Web search that returns titles and links. |
-| `web-links-search` | Web search that returns links (older route, kept for existing users). |
 | `fetch` | Reads a public web page or PDF as text, in parts for long pages. |
 | `extract` | Reads a public web page or PDF as text, markdown or HTML. |
-| `web-crawl` | Reads a public web page as text or HTML (older route, kept for existing users). |
 | `balance` | Shows what your Desearch account can still spend, in US dollars. Free. |
 
 All tools are read only.

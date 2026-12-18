@@ -20,10 +20,8 @@ export const WEB_PROFILE_PATH = "/mcp/web";
 export const WEB_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "search-api",
     "search",
-    "web-links-search",
     "fetch",
     "extract",
-    "web-crawl",
     "balance",
 ]);
 

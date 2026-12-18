@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Web only endpoint `/mcp/web` for connector directories: the same code, sign-in and key as `/mcp`, with only `search-api`, `search`, `web-links-search`, `fetch`, `extract`, `web-crawl` and `balance`. Other tools are not registered there, so they are neither listed nor callable by name. `fetch`, `extract` and `web-crawl` refuse X and social network pages; `search`, `search-api` and `web-links-search` drop links to them, and `search-api` adds their domains to `exclude_domains`. `/.well-known/oauth-protected-resource/mcp/web` returns the `/mcp` metadata (one OAuth resource). Separate manifest, README and `.mcp.json` in `plugin/claude-directory`. `/mcp` is unchanged.
+- Web only endpoint `/mcp/web` for connector directories: the same code, sign-in and key as `/mcp`, with only `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not registered there, so they are neither listed nor callable by name. `fetch` and `extract` refuse X and social network pages; `search` and `search-api` drop links to them, and `search-api` adds their domains to `exclude_domains`. `/.well-known/oauth-protected-resource/mcp/web` returns the `/mcp` metadata (one OAuth resource). Separate manifest, README and `.mcp.json` in `plugin/claude-directory`. `/mcp` is unchanged.
 
 ## 0.15.0
 
