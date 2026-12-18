@@ -12,7 +12,8 @@
  * The full server at /mcp is unchanged.
  */
 
-export type ServerProfile = "full" | "web";
+/** full = /mcp, web = /mcp/web (this file), chatgpt = /mcp/chatgpt (chatgpt-profile.ts). */
+export type ServerProfile = "full" | "web" | "chatgpt";
 
 export const WEB_PROFILE_PATH = "/mcp/web";
 

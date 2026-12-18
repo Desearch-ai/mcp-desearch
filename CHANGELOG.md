@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ChatGPT endpoint `/mcp/chatgpt` for the Desearch app in ChatGPT and Codex: the same code, sign-in and key as `/mcp`, with only the web search (`search-api`, `search`, `web-search`, `fetch`), X, People Search and Company Search tools and `balance` (30 tools). `ai-search`, the legacy web routes, `extract`, the social readers, Monitors and Agents are not registered there, so they are neither listed nor callable by name. `/.well-known/oauth-protected-resource/mcp/chatgpt` returns the `/mcp` metadata (one OAuth resource). `/mcp` is unchanged.
 - Web only endpoint `/mcp/web` for connector directories: the same code, sign-in and key as `/mcp`, with only `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not registered there, so they are neither listed nor callable by name. `fetch` and `extract` refuse X and social network pages; `search` and `search-api` drop links to them, and `search-api` adds their domains to `exclude_domains`. `/.well-known/oauth-protected-resource/mcp/web` returns the `/mcp` metadata (one OAuth resource). Separate manifest, README and `.mcp.json` in `plugin/claude-directory`. `/mcp` is unchanged.
 
 ## 0.15.0

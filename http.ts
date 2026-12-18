@@ -15,6 +15,7 @@ import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { verifyRetentionPolicy } from "./retention-policy.js";
 import { WEB_PROFILE_PATH, type ServerProfile } from "./web-profile.js";
+import { CHATGPT_PROFILE_PATH } from "./chatgpt-profile.js";
 
 export { extractDesearchApiKey };
 
@@ -83,6 +84,11 @@ function isMcpPath(pathname: string): boolean {
  */
 function isWebMcpPath(pathname: string): boolean {
     return pathname === WEB_PROFILE_PATH || pathname === "/api/mcp-web";
+}
+
+/** The ChatGPT app endpoint (chatgpt-profile.ts), under /mcp like /mcp/web for the same OAuth resource. */
+function isChatgptMcpPath(pathname: string): boolean {
+    return pathname === CHATGPT_PROFILE_PATH || pathname === "/api/mcp-chatgpt";
 }
 
 function isHealthPath(pathname: string): boolean {
@@ -495,8 +501,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         return withCors(jsonRpcError(405, -32000, "Method not allowed.", { Allow: "GET" }));
     }
 
-    const profile: ServerProfile = isWebMcpPath(pathname) ? "web" : "full";
-    if (!isMcpPath(pathname) && profile !== "web") {
+    const profile: ServerProfile = isWebMcpPath(pathname) ? "web" : isChatgptMcpPath(pathname) ? "chatgpt" : "full";
+    if (!isMcpPath(pathname) && profile === "full") {
         return withCors(
             new Response(JSON.stringify({ error: "Not found" }), {
                 status: 404,
@@ -540,8 +546,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = "";
     }
 
-    const server = profile === "web"
-        ? createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, "web")
+    const server = profile !== "full"
+        ? createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, profile)
         : createDesearchMcpServer(apiKey);
     const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,

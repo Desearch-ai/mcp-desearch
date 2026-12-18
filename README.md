@@ -806,6 +806,8 @@ Cursor, or any remote MCP client:
 
 `https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with only web search and page reading: `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not listed and are refused when called by name. Page reading refuses X and social network pages, and search leaves them out of results. Connector directories list this endpoint; its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory). `https://mcp.desearch.ai/mcp` is unchanged.
 
+`https://mcp.desearch.ai/mcp/chatgpt` is the same server, sign-in and key for the Desearch app in ChatGPT and Codex, with 30 tools: web search and `fetch`, X, People Search, Company Search and `balance`. AI Search, Monitors, Agents, page extraction and the social readers are not listed there and are refused when called by name. `https://mcp.desearch.ai/mcp` is unchanged.
+
 ### Kiro IDE
 
 1. Create an API key in the [Desearch Console](https://console.desearch.ai/api-keys) and set `DESEARCH_API_KEY` in the environment that launches Kiro.

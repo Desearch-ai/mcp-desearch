@@ -27,6 +27,7 @@ import {
     withSocialExcluded,
     type ServerProfile,
 } from "./web-profile.js";
+import { CHATGPT_PROFILE_INSTRUCTIONS, CHATGPT_PROFILE_TOOLS } from "./chatgpt-profile.js";
 import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
 import {
     PEOPLE_EXPORT_DEFAULT_ROWS,
@@ -1321,10 +1322,13 @@ export function createDesearchMcpServer(
     profile: ServerProfile = "full"
 ): McpServer {
     const web = profile === "web";
-    // The web profile (/mcp/web) registers only WEB_PROFILE_TOOLS: any other tool is
-    // neither listed nor callable by name (the SDK answers "Tool ... not found").
+    const chatgpt = profile === "chatgpt";
+    // The web profile (/mcp/web) registers only WEB_PROFILE_TOOLS and the ChatGPT profile
+    // (/mcp/chatgpt) only CHATGPT_PROFILE_TOOLS: any other tool is neither listed nor
+    // callable by name (the SDK answers "Tool ... not found").
+    const allowed: ReadonlySet<string> | null = web ? WEB_PROFILE_TOOLS : chatgpt ? CHATGPT_PROFILE_TOOLS : null;
     const registerTool = (server: McpServer, apiKey: string, name: string, ...rest: GuardedToolRest): void => {
-        if (web && !WEB_PROFILE_TOOLS.has(name)) {
+        if (allowed && !allowed.has(name)) {
             return;
         }
         registerGuardedTool(verifyPolicy, server, apiKey, name, ...rest);
@@ -1336,7 +1340,7 @@ export function createDesearchMcpServer(
     // (agents-client.ts). `agentsClient` is a test seam; null turns them off.
     const agentsSetup = agentsConfig();
     const agents: AgentsClient | null =
-        web
+        web || chatgpt
             ? null
             : agentsClient !== undefined
             ? agentsClient
@@ -1359,7 +1363,7 @@ export function createDesearchMcpServer(
     const server = new McpServer(
         serverInfo,
         {
-            instructions: web ? WEB_PROFILE_INSTRUCTIONS :
+            instructions: web ? WEB_PROFILE_INSTRUCTIONS : chatgpt ? CHATGPT_PROFILE_INSTRUCTIONS :
                 (agents ? `${AGENT_LEAD} ` : "") +
                 "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the billing account can still spend in USD (free for account-wide and admitted isolated keys). Calls need a Desearch API key." +
                 (agents ? AGENT_INSTRUCTIONS : ""),
@@ -3207,7 +3211,7 @@ export function createDesearchMcpServer(
         apiKey,
         "balance",
         "Get Balance",
-        web ? WEB_PROFILE_BALANCE_DESCRIPTION : "What the shared Desearch billing account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. Available to account-wide and admitted isolated keys. The amount covers the billing account as a whole. It already subtracts unsettled spend and shows top-ups (card, TAO, Gamma) as soon as they are credited. An account-wide call without funds can return 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
+        web || chatgpt ? WEB_PROFILE_BALANCE_DESCRIPTION : "What the shared Desearch billing account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. Available to account-wide and admitted isolated keys. The amount covers the billing account as a whole. It already subtracts unsettled spend and shows top-ups (card, TAO, Gamma) as soon as they are credited. An account-wide call without funds can return 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
         strictArgs({}),
         async () => {
             try {

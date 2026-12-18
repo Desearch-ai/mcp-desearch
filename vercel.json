@@ -10,6 +10,9 @@
         { "source": "/mcp/web", "destination": "/api/mcp-web" },
         { "source": "/mcp/web/", "destination": "/api/mcp-web" },
         { "source": "/.well-known/oauth-protected-resource/mcp/web", "destination": "/api/oauth-protected-resource-mcp" },
+        { "source": "/mcp/chatgpt", "destination": "/api/mcp-chatgpt" },
+        { "source": "/mcp/chatgpt/", "destination": "/api/mcp-chatgpt" },
+        { "source": "/.well-known/oauth-protected-resource/mcp/chatgpt", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource", "destination": "/api/oauth-protected-resource" },
         { "source": "/.well-known/oauth-protected-resource/mcp", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-authorization-server", "destination": "/api/oauth-authorization-server" },
@@ -72,6 +75,9 @@
             "maxDuration": 120
         },
         "api/mcp-web.js": {
+            "maxDuration": 120
+        },
+        "api/mcp-chatgpt.js": {
             "maxDuration": 120
         },
         "api/hubspot.js": {
