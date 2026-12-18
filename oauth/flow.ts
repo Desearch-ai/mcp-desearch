@@ -46,11 +46,13 @@ const HTML_HEADERS = {
 
 const EXTRA_FORM_ACTION_ORIGINS: Readonly<Record<string, readonly string[]>> = {
     "https://chatgpt.com": ["https://platform.openai.com"],
+    // ifttt.com/channels/<slug>/authorize answers 301 to ifttt.ai.
+    "https://ifttt.com": ["https://ifttt.ai"],
 };
 
 /**
  * Chrome checks form-action on every redirect after a form POST, so allow the
- * validated callback origin and ChatGPT's extra hop to the OpenAI platform portal.
+ * validated callback origin plus known extra hops: ChatGPT to the OpenAI platform portal, IFTTT to ifttt.ai.
  */
 function contentSecurityPolicy(redirectUri?: string, clientId?: string): string {
     const targets = ["'self'"];

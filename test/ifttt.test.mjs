@@ -96,7 +96,7 @@ async function iftttCode(origin, extra = {}) {
     const params = authorizeParams(extra);
     const page = await fetch(`${origin}/authorize?${new URLSearchParams(params)}`);
     assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-security-policy") ?? "", /form-action 'self' https:\/\/ifttt\.com/);
+    assert.match(page.headers.get("content-security-policy") ?? "", /form-action 'self' https:\/\/ifttt\.com https:\/\/ifttt\.ai(?:;|$)/);
     const submitted = await submitAuthorize(origin, params);
     assert.equal(submitted.status, 302);
     const location = new URL(submitted.headers.get("location"));
