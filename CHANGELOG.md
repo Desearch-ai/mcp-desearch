@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `search` stays up when `GET /web` is down: on a 502, 503 or 504, a network error, or no answer in 20 s (server setting `DESEARCH_SEARCH_TIMEOUT_MS`), it asks `POST /search` once with the same query (10 results, social domains excluded) and returns the same `{ id, title, url }` results. `/web` stays first ($0.001); the fallback costs $0.003, and `_meta` shows only what was billed. Both down: one plain error. A caller error such as 401 or 402 is returned as before, with no fallback.
 - `/mcp` (and stdio) offers Web Search (`search-api`, `search`), Extract (`extract`, `fetch`), People Search and Company Search with the tools that follow and stop their jobs (19 tools), and the Desearch Agents tools (`agent-*`) as before. X and social tools, `ai-search`, `web-search`, `web-links-search`, `x-links-search`, `web-crawl`, Monitors and `balance` are not registered, so they are neither listed nor callable by name. Web Search and Extract refuse and drop X and social network pages. The old tools stay in the code: the server setting `DESEARCH_MCP_LEGACY_TOOLS=1` brings every one of them back on `/mcp` (off by default). The REST API is unchanged.
 - `/mcp/search` for stores: the same 19 tools without Agents. Same sign-in; `/.well-known/oauth-protected-resource/mcp/search` returns the `/mcp` metadata.
 - `/mcp/web` drops `balance`: `search-api`, `search`, `fetch`, `extract`.

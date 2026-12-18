@@ -1111,6 +1111,31 @@ function searchResultsFrom(value: unknown): { id: string; title: string; url: st
     return out;
 }
 
+/** How long `search` waits for one route before it counts as down (DESEARCH_SEARCH_TIMEOUT_MS, default 20 s). */
+export function searchDeadlineMs(): number {
+    const value = Number(process.env.DESEARCH_SEARCH_TIMEOUT_MS);
+    return Number.isFinite(value) && value > 0 ? value : 20_000;
+}
+
+/** The promise, or a "timed out" error after `ms`. */
+function withDeadline<T>(pending: Promise<T>, ms: number, route: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${route} timed out after ${Math.round(ms / 1000)} s`)), ms);
+    });
+    return Promise.race([pending, deadline]).finally(() => clearTimeout(timer));
+}
+
+/** A route that is down (gateway or service unavailable, timeout, network error), not a caller error such as 401 or 402. */
+function searchRouteDown(error: unknown): boolean {
+    const message = errorText(error);
+    return /^HTTP 50[234]\b/.test(message) || /timed out after/.test(message) || /^Unexpected Error:/.test(message);
+}
+
+function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
 /** The most characters of a page fetch returns at once: a 72,353-character page went over Claude Code's limit. */
 export const FETCH_MAX_CHARS = 20_000;
 /** With a query: the page's opening (a byline, a date) and at most this many matching passages. */
@@ -2163,11 +2188,35 @@ export function createDesearchMcpServer(
             query: z.string().describe("Search query."),
         },
         async ({ query }) => {
+            // GET /web ($0.001) first. When it is down (502/503/504, a network error or no answer in time),
+            // POST /search ($0.003 for 10 results) once with the same query. The cost line is only what
+            // was billed: a failed /web records nothing, the fallback records its own response's cost.
+            let webError: unknown;
             try {
-                const results = keepWeb(searchResultsFrom(await desearch.webSearch({ query })));
+                const results = keepWeb(
+                    searchResultsFrom(await withDeadline(desearch.webSearch({ query }), searchDeadlineMs(), "GET /web"))
+                );
                 return structured({ results });
             } catch (error) {
-                return fail("Search error", error);
+                if (!searchRouteDown(error)) {
+                    return fail("Search error", error);
+                }
+                webError = error;
+            }
+            try {
+                const body: Record<string, unknown> = { query, count: 10, highlights: false };
+                if (web) {
+                    body.exclude_domains = withSocialExcluded(undefined);
+                }
+                const response = await withDeadline(api("POST", "/search", { body }), searchDeadlineMs(), "POST /search");
+                return structured({ results: keepWeb(searchResultsFrom(response.data)) });
+            } catch (error) {
+                return fail(
+                    "Search error",
+                    new Error(
+                        `web search is unavailable right now, please try again in a minute (${errorText(webError)}; then ${errorText(error)}).`
+                    )
+                );
             }
         },
         {
