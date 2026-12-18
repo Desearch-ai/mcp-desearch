@@ -7,7 +7,7 @@
     "name": "Desearch AI",
     "url": "https://www.desearch.ai"
   },
-  "homepage": "https://www.desearch.ai/docs/guide/sdk/mcp",
+  "homepage": "https://github.com/Desearch-ai/mcp-desearch/tree/main/plugin/claude-directory",
   "repository": "https://github.com/Desearch-ai/mcp-desearch",
   "license": "MIT",
   "keywords": ["desearch", "web-search", "search", "mcp", "web-pages"]
