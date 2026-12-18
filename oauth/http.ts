@@ -22,6 +22,7 @@ export { wwwAuthenticate };
 const OAUTH_PATHS = new Set([
     "/.well-known/oauth-protected-resource",
     "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-protected-resource/mcp/web",
     "/.well-known/oauth-authorization-server",
     "/.well-known/openid-configuration",
     "/register",
@@ -167,7 +168,12 @@ export async function handleOAuthHttp(request: Request): Promise<Response | null
             }
             return await followShortLink(shortLink[1]);
         }
-        if (pathname === "/.well-known/oauth-protected-resource" || pathname === "/.well-known/oauth-protected-resource/mcp") {
+        // /mcp/web is a path under the resource /mcp: same metadata, same sign-in.
+        if (
+            pathname === "/.well-known/oauth-protected-resource" ||
+            pathname === "/.well-known/oauth-protected-resource/mcp" ||
+            pathname === "/.well-known/oauth-protected-resource/mcp/web"
+        ) {
             if (request.method !== "GET" && request.method !== "HEAD") {
                 return methodNotAllowed("GET");
             }

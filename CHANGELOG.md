@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Web only endpoint `/mcp/web` for connector directories: the same code, sign-in and key as `/mcp`, with only `search-api`, `search`, `fetch`, `extract` and `balance`. Other tools are not registered there, so they are neither listed nor callable by name. `fetch` and `extract` refuse X and social network pages; `search` and `search-api` drop links to them, and `search-api` adds their domains to `exclude_domains`. `/.well-known/oauth-protected-resource/mcp/web` returns the `/mcp` metadata (one OAuth resource). Separate manifest, README and `.mcp.json` in `plugin/claude-directory`. `/mcp` is unchanged.
+
 ## 0.15.0
 
 Cursor and VS Code sign in before they connect, sign-out at the issuer, X paging and sort, People Search budget and filters, and an optional unsubscribe line for email campaigns. Tool names are unchanged (52 tools).

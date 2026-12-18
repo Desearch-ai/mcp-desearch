@@ -17,6 +17,16 @@ import { verifyRetentionPolicy, type VerifyRetentionPolicy } from "./retention-p
 import { priceUsd, X_POST_RATE, X_RETURNED_USER_RATE } from "./search-prices.js";
 import { xResultShape } from "./x-compact.js";
 import { createShortLink } from "./oauth/short-link.js";
+import {
+    SOCIAL_PAGE_REFUSAL,
+    WEB_PROFILE_BALANCE_DESCRIPTION,
+    WEB_PROFILE_INSTRUCTIONS,
+    WEB_PROFILE_TOOLS,
+    dropSocialLinks,
+    isSocialUrl,
+    withSocialExcluded,
+    type ServerProfile,
+} from "./web-profile.js";
 import { DESEARCH_API_BASE_URL, createDesearchApi, type DesearchApi, type QueryValue } from "./desearch-api.js";
 import {
     PEOPLE_EXPORT_DEFAULT_ROWS,
@@ -1214,6 +1224,8 @@ function fail(label: string, error: unknown): ToolResult {
     };
 }
 
+type GuardedToolRest = Parameters<typeof registerGuardedTool> extends [unknown, unknown, unknown, unknown, ...infer R] ? R : never;
+
 function registerGuardedTool(
     verifyPolicy: VerifyRetentionPolicy,
     server: McpServer,
@@ -1305,14 +1317,28 @@ export function createDesearchMcpServer(
     companyClient?: CompanyClient,
     monitorClient?: MonitorClient,
     agentsClient?: AgentsClient | null,
-    verifyPolicy: VerifyRetentionPolicy = verifyRetentionPolicy
+    verifyPolicy: VerifyRetentionPolicy = verifyRetentionPolicy,
+    profile: ServerProfile = "full"
 ): McpServer {
-    const registerTool = registerGuardedTool.bind(undefined, verifyPolicy);
+    const web = profile === "web";
+    // The web profile (/mcp/web) registers only WEB_PROFILE_TOOLS: any other tool is
+    // neither listed nor callable by name (the SDK answers "Tool ... not found").
+    const registerTool = (server: McpServer, apiKey: string, name: string, ...rest: GuardedToolRest): void => {
+        if (web && !WEB_PROFILE_TOOLS.has(name)) {
+            return;
+        }
+        registerGuardedTool(verifyPolicy, server, apiKey, name, ...rest);
+    };
+    // Web profile: X and social network pages are neither read nor returned.
+    const keepWeb = <T>(value: T): T => (web ? dropSocialLinks(value) : value);
+    const socialPage = (url: unknown): boolean => web && typeof url === "string" && isSocialUrl(url);
     // The agent tools exist only where the agents service is configured
     // (agents-client.ts). `agentsClient` is a test seam; null turns them off.
     const agentsSetup = agentsConfig();
     const agents: AgentsClient | null =
-        agentsClient !== undefined
+        web
+            ? null
+            : agentsClient !== undefined
             ? agentsClient
             : agentsSetup && apiKey
               ? createAgentsClient(apiKey, agentsSetup)
@@ -1333,7 +1359,7 @@ export function createDesearchMcpServer(
     const server = new McpServer(
         serverInfo,
         {
-            instructions:
+            instructions: web ? WEB_PROFILE_INSTRUCTIONS :
                 (agents ? `${AGENT_LEAD} ` : "") +
                 "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the billing account can still spend in USD (free for account-wide and admitted isolated keys). Calls need a Desearch API key." +
                 (agents ? AGENT_INSTRUCTIONS : ""),
@@ -1570,13 +1596,13 @@ export function createDesearchMcpServer(
         async ({ prompt, tools, count }) => {
             try {
                 return ok(
-                    presentSearchBody(
+                    presentSearchBody(keepWeb(
                         await desearch.aiWebLinksSearch({
                             prompt,
                             tools,
                             ...definedFields({ count }),
                         })
-                    )
+                    ))
                 );
             } catch (error) {
                 return fail("Web Links Search error", error);
@@ -1764,6 +1790,9 @@ export function createDesearchMcpServer(
         `Extract a public URL and return its content as plain text, markdown or HTML using Desearch. Markdown keeps headings, lists and tables. Text is the page's main content; set full_page for every section, such as opening hours or fee tables. A link to a PDF returns the document's text, with no extra setting; a scan has no text and answers pdf_unreadable. A long page comes back ${FETCH_MAX_CHARS.toLocaleString("en-US")} characters at a time (call again with offset for the rest); to find a name or a fact in a page, fetch with query is shorter. A js_required error means the page needs js: true; blocked means the site refused or showed a bot check. Preferred over web-crawl for new integrations. Cost: $0.0005 a page read ($0.0015 with js, $0.001 for a PDF); each read is a paid call, the next part of a long one too, so count it in what you told the person a task costs. API docs: https://www.desearch.ai/docs/api-reference/get-web-extract`,
         { ...pageContentFields(), offset: pageOffset },
         async ({ url, format, js, wait, full_page, offset }) => {
+            if (socialPage(url)) {
+                return fail("Extract error", new Error(SOCIAL_PAGE_REFUSAL));
+            }
             try {
                 return ok(pagePart(await desearch.extract({ url, format, js, wait, full_page }), offset, "extract"));
             } catch (error) {
@@ -1780,6 +1809,9 @@ export function createDesearchMcpServer(
         "Crawl a public URL and return its content as plain text or HTML on the legacy Desearch /web/crawl route. The SDK marks webCrawl deprecated in favor of extract; this tool stays for parity with that route. Prefer extract for new integrations. API docs: https://www.desearch.ai/docs/guide/apis/extract-api",
         { ...pageContentFields(), offset: pageOffset },
         async ({ url, format, js, wait, full_page, offset }) => {
+            if (socialPage(url)) {
+                return fail("Web Crawl error", new Error(SOCIAL_PAGE_REFUSAL));
+            }
             try {
                 return ok(pagePart(await desearch.webCrawl({ url, format, js, wait, full_page }), offset, "web-crawl"));
             } catch (error) {
@@ -1889,11 +1921,11 @@ export function createDesearchMcpServer(
                         highlights,
                         page_text,
                         include_domains,
-                        exclude_domains,
+                        exclude_domains: web ? withSocialExcluded(exclude_domains) : exclude_domains,
                         summary,
                     }),
                 };
-                return ok(summaryFirst((await api("POST", "/search", { body })).data));
+                return ok(summaryFirst(keepWeb((await api("POST", "/search", { body })).data)));
             } catch (error) {
                 return fail("Search API error", error);
             }
@@ -2127,7 +2159,7 @@ export function createDesearchMcpServer(
         },
         async ({ query }) => {
             try {
-                const results = searchResultsFrom(await desearch.webSearch({ query }));
+                const results = keepWeb(searchResultsFrom(await desearch.webSearch({ query })));
                 return structured({ results });
             } catch (error) {
                 return fail("Search error", error);
@@ -2162,6 +2194,9 @@ export function createDesearchMcpServer(
         async ({ id, query, offset }) => {
             if (typeof id !== "string" || !/^https?:\/\//i.test(id)) {
                 return fail("Fetch error", new Error("id must be an http or https URL from search."));
+            }
+            if (socialPage(id)) {
+                return fail("Fetch error", new Error(SOCIAL_PAGE_REFUSAL));
             }
             try {
                 const whole = pageText(await desearch.extract({ url: id, format: "text" }));
@@ -3172,7 +3207,7 @@ export function createDesearchMcpServer(
         apiKey,
         "balance",
         "Get Balance",
-        "What the shared Desearch billing account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. Available to account-wide and admitted isolated keys. The amount covers the billing account as a whole. It already subtracts unsettled spend and shows top-ups (card, TAO, Gamma) as soon as they are credited. An account-wide call without funds can return 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
+        web ? WEB_PROFILE_BALANCE_DESCRIPTION : "What the shared Desearch billing account behind this API key can still spend, in US dollars: { balance_usd, currency }. Free, and not counted as usage. Available to account-wide and admitted isolated keys. The amount covers the billing account as a whole. It already subtracts unsettled spend and shows top-ups (card, TAO, Gamma) as soon as they are credited. An account-wide call without funds can return 'HTTP 402: Insufficient balance'. Check it before starting a large People Search, Company Search, or monitor.",
         strictArgs({}),
         async () => {
             try {
