@@ -1,0 +1,934 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Desearch",
+    "version": "1.0.0",
+    "description": "Desearch Web Search, Extract, Company Search and People Search for LobeChat. A subset of https://api.desearch.ai/openapi.json."
+  },
+  "servers": [
+    {
+      "url": "https://api.desearch.ai"
+    }
+  ],
+  "paths": {
+    "/web": {
+      "get": {
+        "tags": [
+          "Web Search"
+        ],
+        "summary": "Search the web and get a page of results with titles, links and snippets.",
+        "description": "This API allows users to search for any information over the web. This replicates a typical search engine experience, where users can search for any information they need. Each request returns up to 20 results. Paginate with `start`, the number of results to skip: any offset works, so `start=10` returns results beginning at the 11th. A page can hold fewer than 20 results while more follow, so set the next `start` to this `start` plus the number of results returned. A search with no results, including a `start` past the last result, returns 200 with `data: []` and is not charged. A search failure or timeout returns 503 and is not charged. A result's `snippet` is an empty string when the page has no text summary. An empty or whitespace-only `query` returns 422 and is not charged. A blocked query returns 200 with no results and is not charged.\n\nBilling metadata: successful billable responses include the `X-Desearch-Cost-Usd`, `X-Desearch-Usage-Count`, `X-Desearch-Service`, and `X-Desearch-Currency` headers. JSON object responses also include optional `cost_usd`, `usage_count`, `service`, and `currency` fields. Current prices are at https://desearch.ai/pricing. JSON arrays, text, and streaming responses keep their body shape and expose billing metadata only through headers.",
+        "operationId": "webSearch",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "\\S",
+              "description": "The search query string, e.g., 'latest news on AI'. An empty or whitespace-only query returns 422 and is not charged.",
+              "title": "Query"
+            },
+            "description": "The search query string, e.g., 'latest news on AI'. An empty or whitespace-only query returns 422 and is not charged.",
+            "example": "latest news on AI"
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 0,
+              "description": "How many results to skip, for pagination. Any offset works, with no rounding: 0 (default) returns results from the 1st, 10 from the 11th, 20 from the 21st, and so on. Each request returns up to 20 results, and a page can hold fewer while more follow: for the next page, set start to this start plus the number of results returned. Must be between 0 and 100. A value outside that range returns 422 and is not charged.",
+              "default": 0,
+              "title": "Start"
+            },
+            "description": "How many results to skip, for pagination. Any offset works, with no rounding: 0 (default) returns results from the 1st, 10 from the 11th, 20 from the 21st, and so on. Each request returns up to 20 results, and a page can hold fewer while more follow: for the next page, set start to this start plus the number of results returned. Must be between 0 and 100. A value outside that range returns 422 and is not charged.",
+            "example": 20
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A JSON object mapping Web Search to its search results. Charged once per request when there is at least one result. No results (including a `start` past the last result) and a blocked query are a 200 with `data: []` and are not charged."
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation Error, for example `query` is missing, empty or only whitespace, or `start` is negative or above 100. No search is run and the request is not charged."
+          },
+          "429": {
+            "description": "Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "description": "The search failed (`error_code: upstream_failed`) or timed out (`error_code: upstream_timeout`). The request is not charged (`X-Desearch-Cost-Usd: 0`, `X-Desearch-Usage-Count: 0`)."
+          },
+          "301": {
+            "description": "Moved Permanently"
+          },
+          "304": {
+            "description": "Not Modified"
+          }
+        }
+      }
+    },
+    "/web/extract": {
+      "get": {
+        "tags": [
+          "Web Search"
+        ],
+        "summary": "Read a public web page or PDF and return its content as text, markdown or HTML.",
+        "description": "Fetch a public URL and return its content as text, markdown or HTML. `format=text` returns `text/plain; charset=utf-8`, `format=markdown` returns `text/markdown; charset=utf-8` and `format=html` returns `text/html; charset=utf-8`. `format=markdown` keeps headings, lists, tables and code: the main content of articles and docs, and the whole page without its navigation otherwise. By default `format=text` returns the page's main content (the article or main block, the way reader views do), which can leave out other sections such as tables, notices and sidebars; set `full_page=true` to get all visible text of the page instead, one block per line, with table cells separated by ` | `. A PDF is recognised by itself and returned as text, with its tables in markdown where possible. It has its own price per document, whatever its length. Pages that cannot be served answer with an `error_code` and are not charged.\n\nBilling metadata: successful billable responses include the `X-Desearch-Cost-Usd`, `X-Desearch-Usage-Count`, `X-Desearch-Service`, and `X-Desearch-Currency` headers. JSON object responses also include optional `cost_usd`, `usage_count`, `service`, and `currency` fields. Current prices are at https://desearch.ai/pricing. JSON arrays, text, and streaming responses keep their body shape and expose billing metadata only through headers.",
+        "operationId": "extractPage",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "URL to extract content from",
+              "title": "Url"
+            },
+            "description": "URL to extract content from",
+            "example": "https://en.wikipedia.org/wiki/Artificial_intelligence"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "html",
+                "text",
+                "markdown"
+              ],
+              "type": "string",
+              "description": "Format of the content to be returned: 'text', 'markdown' or 'html'. Default is 'text'. 'text' is sent as text/plain, 'markdown' as text/markdown and 'html' as text/html.",
+              "default": "text",
+              "title": "Format"
+            },
+            "description": "Format of the content to be returned: 'text', 'markdown' or 'html'. Default is 'text'. 'text' is sent as text/plain, 'markdown' as text/markdown and 'html' as text/html.",
+            "example": "markdown"
+          },
+          {
+            "name": "js",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "true",
+                "false"
+              ],
+              "type": "string",
+              "description": "Render the page with a headless browser before extracting content. Use for SPAs or pages whose body is populated by JavaScript. Must be exactly `true` or `false` (case-sensitive); enables a separate billing tier when set to `true`. A PDF does not need it and has its own price.",
+              "default": "false",
+              "title": "Js"
+            },
+            "description": "Render the page with a headless browser before extracting content. Use for SPAs or pages whose body is populated by JavaScript. Must be exactly `true` or `false` (case-sensitive); enables a separate billing tier when set to `true`. A PDF does not need it and has its own price."
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 30000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional extra wait in milliseconds after the page loads. Only applied when ``js=true``.",
+              "title": "Wait"
+            },
+            "description": "Optional extra wait in milliseconds after the page loads. Only applied when ``js=true``."
+          },
+          {
+            "name": "full_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "true",
+                "false"
+              ],
+              "type": "string",
+              "description": "With `format=text`, return all visible text of the page instead of its main content. Must be exactly `true` or `false`. Applies only to `format=text`; `markdown` picks the main content or the whole page itself.",
+              "default": "false",
+              "title": "Full Page"
+            },
+            "description": "With `format=text`, return all visible text of the page instead of its main content. Must be exactly `true` or `false`. Applies only to `format=text`; `markdown` picks the main content or the whole page itself."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extracted content of the web link"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Not charged. `error_code` is `page_not_found` when the site answered 404 or 410, or `no_content` when the page has no text (a page whose only text is a link such as \"Skip to main content\" counts as no text)."
+          },
+          "422": {
+            "description": "Not charged. Either a validation error, or `error_code` `js_required`: the page only shows its content after JavaScript runs (an app shell, or a page that asks to enable JavaScript). Retry with `js=true`. Or `render_incomplete`: with `js=true`, the page was still loading when it was rendered and had no text yet. Retry with a longer `wait`, such as 3000. `pdf_unreadable`: The PDF is password-protected, damaged or too large, or no text could be read from it, as with some scans. Use a version of the document with text. `unsupported_type`: an Office or zip file."
+          },
+          "429": {
+            "description": "Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "description": "Not charged. `error_code` is `blocked` when the site refused the request or answered with a bot check (a CAPTCHA or \"verifying your request\" page) instead of the page, `upstream_timeout` when the page took too long, and `upstream_failed` for any other crawler failure."
+          },
+          "301": {
+            "description": "Moved Permanently"
+          },
+          "304": {
+            "description": "Not Modified"
+          }
+        }
+      }
+    },
+    "/desearch/companies/search": {
+      "post": {
+        "tags": [
+          "Company Search"
+        ],
+        "summary": "Start a Company Search from a plain-language description. Returns a task_id; read the companies with getCompanySearchResults.",
+        "description": "Find companies from a description and collect each one's public contact data. Describe the companies you want in plain language; the search looks for their websites, reads each homepage and scores how well the company fits, then reads its contact, about, team and imprint pages for emails, phones and social profiles, finds its leaders (`roles`: CEO, founders, CTO and CFO by default) with their LinkedIn profiles, infers their emails from the company's address pattern and checks every email. You get **companies, not pages**: each with a fit score, its contacts and its leaders, and every contact keeps the page it came from (`source_url`).\n\n**How it runs.** The task runs in the background. This call returns a `task_id` at once. Poll `GET /desearch/companies/tasks/{task_id}` every few seconds, read companies with `GET /desearch/companies/tasks/{task_id}/results`, or download everything with `GET /desearch/companies/tasks/{task_id}/export?format=csv`. Each company goes through stages: its homepage, its contact, about, team and imprint pages, its leaders, their inferred emails, then a check of every email. A company is published as soon as the stages your request needs have run (its homepage; with `filters.require`, the stage that can show what you require), with `enrichment.status` `partial`; the later stages fill it in while you read, and it is `complete` once every stage has run. Keep `next_cursor` to get only new companies, and read again without it to get the latest version of the ones you have. You can pause, resume or cancel a task at any time. Results stay available for 30 days. When it ends, `completion_reason` says why and `coverage_limited` whether a limit stopped it before it delivered `count` companies.\n\n**Billing.** By default you pay only for the companies it delivered. Companies excluded by `min_score` or `filters.require` do not count as delivered results. The 202 response reports the reservation in `cost_usd`. By default we reserve `count` units. An empty results-only search is free. An internal limit (`default_cost_guard`) can stop a results-only search early. Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free. Check `settlement.final_cost_usd` and `settlement.refunded_usd` after settlement. Preview the reservation for free with `GET /pricing.json?search=<platform>&count=5` (use `company` for Company Search), adding `&max_cost_usd=<USD>` to preview effort billing. `continue_from` starts a search that leaves out every company an earlier one delivered or held for review.\n\nPrices: https://desearch.ai/pricing.\n\nBilling metadata: successful billable responses include the `X-Desearch-Cost-Usd`, `X-Desearch-Usage-Count`, `X-Desearch-Service`, and `X-Desearch-Currency` headers. JSON object responses also include optional `cost_usd`, `usage_count`, `service`, and `currency` fields. Current prices are at https://desearch.ai/pricing. JSON arrays, text, and streaming responses keep their body shape and expose billing metadata only through headers.",
+        "operationId": "companySearch",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanySearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The created task."
+          },
+          "400": {
+            "description": "Bad request: an unknown type, status or cursor, or an invalid `metadata.<key>` filter"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "200": {
+            "description": "Same Idempotency-Key as an earlier task: that task, not charged again."
+          },
+          "402": {
+            "description": "Not enough credits for the reservation."
+          },
+          "409": {
+            "description": "The continuation search is still in progress or the idempotency key was used for a different product."
+          },
+          "429": {
+            "description": "Too many People Search and Company Search tasks are already queued, running or paused. Also: Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          },
+          "404": {
+            "description": "The search to continue from was not found."
+          }
+        },
+        "parameters": []
+      }
+    },
+    "/desearch/companies/tasks/{task_id}/results": {
+      "get": {
+        "tags": [
+          "Company Search"
+        ],
+        "summary": "Read the companies found by a Company Search task. Call again after a few seconds while the task is still running.",
+        "description": "Companies delivered so far, in the order they were found. They arrive while the task is still running and are filled in place by the later stages (`enrichment.status` `partial`, then `complete`): keep the returned `next_cursor` and call again to get only new companies, or call without `cursor` to read every company in its latest version. Private tasks serve results after settlement, until their content deadline or acknowledgment. Use the final page's `result_generation` to acknowledge. Free.",
+        "operationId": "getCompanySearchResults",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The `task_id` returned when the task was created.",
+              "examples": [
+                "5b33f3ee-168b-4780-9c8e-63a626781872"
+              ],
+              "title": "Task Id"
+            },
+            "description": "The `task_id` returned when the task was created."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "next_cursor from the previous page",
+              "title": "Cursor"
+            },
+            "description": "next_cursor from the previous page"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Bad request: an unknown type, status or cursor, or an invalid `metadata.<key>` filter"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "description": "Task not found"
+          },
+          "410": {
+            "description": "Results deleted or expired"
+          },
+          "429": {
+            "description": "Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          }
+        }
+      }
+    },
+    "/desearch/people/search/linkedin": {
+      "post": {
+        "tags": [
+          "People Search"
+        ],
+        "summary": "Start a People Search for LinkedIn profiles from a plain-language description of the people and their role. Returns a task_id; read the profiles with getPeopleSearchResults.",
+        "description": "Find LinkedIn members by what they post and by their role. Describe the people you want in plain language; the search looks for public LinkedIn posts on the topic and for public profiles whose headline matches the role, reads each profile (headline, company, location, followers, about) and scores how well each person fits. You get **profiles, not posts**: each with a fit score, the reasons it matched and the posts that prove it. Public data only.\n\n**How it runs.** The search runs in the background. This call returns a `task_id` at once. Poll `GET /desearch/people/tasks/{task_id}` every few seconds, read profiles with `GET /desearch/people/tasks/{task_id}/results` (they arrive while the search is still running), or download everything with `GET /desearch/people/tasks/{task_id}/export?format=csv`. You can pause, resume or cancel a search at any time. Results stay available for 30 days. When it ends, `completion_reason` says why, `coverage_limited` whether a limit stopped it before it found `count` profiles, and `warnings` what made part of it less reliable (e.g. LinkedIn profiles that could not be read).\n\n**Billing.** By default you pay only for the qualified profiles it delivered. The 202 response reports the reservation in `cost_usd`. By default we reserve `count` units. An empty results-only search is free. An internal limit (`default_cost_guard`) can stop a results-only search early. Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free. Check `settlement.final_cost_usd` and `settlement.refunded_usd` after settlement. Preview the reservation for free with `GET /pricing.json?search=<platform>&count=5` (use `company` for Company Search), adding `&max_cost_usd=<USD>` to preview effort billing.\n\nPrices: https://desearch.ai/pricing.\n\nBilling metadata: successful billable responses include the `X-Desearch-Cost-Usd`, `X-Desearch-Usage-Count`, `X-Desearch-Service`, and `X-Desearch-Currency` headers. JSON object responses also include optional `cost_usd`, `usage_count`, `service`, and `currency` fields. Current prices are at https://desearch.ai/pricing. JSON arrays, text, and streaming responses keep their body shape and expose billing metadata only through headers.",
+        "operationId": "peopleSearch",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkedInProfileSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The created search task."
+          },
+          "400": {
+            "description": "Bad request: an unknown platform, sort, status, cursor or `has` channel, a filter the platform does not support, or an invalid `metadata.<key>` filter"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "200": {
+            "description": "Same Idempotency-Key as an earlier search: that task, not charged again."
+          },
+          "402": {
+            "description": "Not enough credits for the reservation."
+          },
+          "409": {
+            "description": "This idempotency key was used for a different search product."
+          },
+          "429": {
+            "description": "Too many searches are already queued, running or paused. Also: Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          }
+        },
+        "parameters": []
+      }
+    },
+    "/desearch/people/tasks/{task_id}/results": {
+      "get": {
+        "tags": [
+          "People Search"
+        ],
+        "summary": "Read the profiles found by a People Search task. Call again after a few seconds while the task is still running.",
+        "description": "Qualified profiles found so far, in the order they were found. Results arrive while the search is still running: keep the returned `next_cursor` and call again to get only new profiles. Private tasks serve results after settlement, until their content deadline or acknowledgment. Use the final page's `result_generation` to acknowledge. Free.",
+        "operationId": "getPeopleSearchResults",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The `task_id` returned when the search was created.",
+              "examples": [
+                "5b33f3ee-168b-4780-9c8e-63a626781872"
+              ],
+              "title": "Task Id"
+            },
+            "description": "The `task_id` returned when the search was created."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "next_cursor from the previous page",
+              "title": "Cursor"
+            },
+            "description": "next_cursor from the previous page"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Bad request: an unknown platform, sort, status, cursor or `has` channel, a filter the platform does not support, or an invalid `metadata.<key>` filter"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "description": "Task not found"
+          },
+          "410": {
+            "description": "Results deleted or expired"
+          },
+          "429": {
+            "description": "Rate limit reached. Not charged. Wait `Retry-After` seconds; `rate_limit` in the body names the limit."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CompanySearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Query",
+            "description": "The companies you are looking for, in plain language: what they do, where, how far along. To check only companies you name, give their websites (\"Restrict this search to Acme (acme.com.au) and Beta (beta.co.uk)\"): only those domains are checked."
+          },
+          "count": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 5.0,
+            "title": "Count",
+            "description": "How many companies to deliver. By default the task reserves this many at the route price and bills only delivered companies. Setting `max_cost_usd` opts into effort billing.",
+            "default": 25
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score",
+            "description": "Only deliver companies with at least this fit score (0-100)."
+          },
+          "exclude": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exclude",
+            "description": "Companies to leave out, as domains or URLs, for example ones you already contacted. Each is reduced to its host without `www.`. Up to 1,000.",
+            "examples": [
+              [
+                "stripe.com",
+                "https://www.adyen.com/"
+              ]
+            ]
+          },
+          "max_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd",
+            "description": "Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free.",
+            "examples": [
+              5
+            ]
+          },
+          "continue_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continue From",
+            "description": "The `task_id` of an earlier Company Search of yours that has ended: this search leaves out every company that one delivered, held for review or was told to exclude, so it only finds new ones. Give the request again (its `query` and filters) with the `count` still wanted."
+          },
+          "roles": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "ceo",
+                "founder",
+                "cto",
+                "cfo",
+                "coo",
+                "cmo",
+                "president",
+                "owner",
+                "managing_director",
+                "editor",
+                "author",
+                "partner"
+              ]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Roles",
+            "description": "Roles guide enrichment. A company can be delivered without a match. For Company Search, include `requested_role` in `filters.require` to require an exact match. Choose from `ceo`, `founder`, `cto`, `cfo`, `coo`, `cmo`, `president`, `owner`, `managing_director`. A managing director counts as `ceo` for the legacy `leader` filter when `ceo` is asked for. For a blog, a publication or another content site, `editor` (its editor, editor-in-chief or head of content) and `author` (writers its pages name, including an article's byline) find the people to pitch content to. For an investment fund, `partner` (General, Managing or Venture Partner, Principal) finds the people who invest.",
+            "default": [
+              "ceo",
+              "founder",
+              "cto",
+              "cfo"
+            ]
+          },
+          "infer_emails": {
+            "type": "boolean",
+            "title": "Infer Emails",
+            "description": "Guess leaders' emails from the company's address pattern (for example `first.last`), learned from the addresses found on its site. Inferred emails say `source: inferred` and a `confidence`.",
+            "default": true
+          },
+          "verify_emails": {
+            "type": "boolean",
+            "title": "Verify Emails",
+            "description": "Check every email: syntax, mail server (MX) and, for inferred ones, a web search; the addresses a result delivers (verified leaders' and the company's main one) also get a mailbox check. Each email then has a `verification`. Turn off to finish sooner without it.",
+            "default": true
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompanySearchFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_.-]{1,40}$"
+                },
+                "type": "object",
+                "maxProperties": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata",
+            "description": "Your own labels for this task, e.g. the workspace or campaign it belongs to. At most 10 keys; keys are 1-40 characters of a-z, 0-9, '_', '.' or '-'; values are strings of at most 200 characters. Returned as `metadata` on the task and usable as a filter on `GET /desearch/companies/tasks` (`metadata.<key>=<value>`). Never used by the task itself.",
+            "examples": [
+              {
+                "campaign": "q4",
+                "workspace_id": "ws_42"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "CompanySearchRequest",
+        "description": "Find companies from a description and collect their public contact data.",
+        "example": {
+          "count": 25,
+          "exclude": [
+            "stripe.com"
+          ],
+          "filters": {
+            "countries": [
+              "DE"
+            ],
+            "require": [
+              "email"
+            ]
+          },
+          "metadata": {
+            "campaign": "q4"
+          },
+          "min_score": 60,
+          "query": "Series A fintech startups in Berlin building payment infrastructure",
+          "roles": [
+            "ceo",
+            "founder",
+            "cto",
+            "cfo"
+          ]
+        }
+      },
+      "LinkedInProfileSearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Query",
+            "description": "Who you are looking for, in plain language."
+          },
+          "count": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 5.0,
+            "title": "Count",
+            "description": "How many qualified profiles to find. The search reserves this many at the route price and bills only the profiles it delivers; a search that finds none is free (unless it has a budget, `max_cost_usd`).",
+            "default": 25
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Score",
+            "description": "Only return profiles with at least this fit score (0-100)."
+          },
+          "exclude": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exclude",
+            "description": "Handles to leave out, for example people you already contacted. Up to 1,000 handles."
+          },
+          "max_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd",
+            "description": "Optional USD cap, at least count times the unit price. Omit it for results-only billing. Budgets that lose decimal precision when parsed are rejected before reservation. We reserve as many whole units as fit under the cap and return the unused reservation. Setting max_cost_usd opts into effort billing. On completion or cancellation you pay the greater of delivered results and search effort (cost with margin, rounded up to whole units), up to the reservation, even with one or zero results. A partial or failed run bills only delivered results. Cancellation before work starts is free.",
+            "examples": [
+              2
+            ]
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_.-]{1,40}$"
+                },
+                "type": "object",
+                "maxProperties": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata",
+            "description": "Your own labels for this search, e.g. the workspace or campaign it belongs to. At most 10 keys; keys are 1-40 characters of a-z, 0-9, '_', '.' or '-'; values are strings of at most 200 characters. Returned as `metadata` on the task and usable as a filter on `GET /desearch/people/tasks` (`metadata.<key>=<value>`). Never used by the search itself.",
+            "examples": [
+              {
+                "campaign": "q4-outbound",
+                "workspace_id": "ws_42"
+              }
+            ]
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedInProfileSearchFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "LinkedInProfileSearchRequest",
+        "description": "Find LinkedIn members by what they post and by their role.",
+        "example": {
+          "count": 25,
+          "filters": {
+            "countries": [
+              "United States",
+              "United Kingdom"
+            ]
+          },
+          "query": "Heads of sales at fintech startups who post about outbound"
+        }
+      },
+      "CompanySearchFilters": {
+        "properties": {
+          "countries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Countries",
+            "description": "Where the companies should be: ISO 3166-1 alpha-2 codes (`DE`) or country names. Scoring treats them as a location criterion. Up to 20."
+          },
+          "require": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "email",
+                    "phone",
+                    "linkedin",
+                    "leader",
+                    "leader_email",
+                    "requested_role",
+                    "reachable"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require",
+            "description": "Only deliver companies that have all of these: `email`, `phone`, `linkedin` (the company's LinkedIn page), `leader` (a verified leader, including role substitutes), `requested_role` (a verified person at this company in at least one exact requested role, excluding substitutes and roles added by planning), `leader_email` (a leader with a usable email, on the exact match when combined with `requested_role`), `reachable` (at least one way to write to them: an email for the company or its contact, the contact's LinkedIn profile, or the company's X account). A company is published once the stage that can show them has run (`email`, `phone`, `linkedin`: the contact pages; `leader` and `requested_role`: the leaders; `leader_email` and `reachable`: the email checks). A rejected company contributes no result units. Budgeted search effort still applies."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CompanySearchFilters"
+      },
+      "LinkedInProfileSearchFilters": {
+        "properties": {
+          "require_contact": {
+            "type": "boolean",
+            "title": "Require Contact",
+            "description": "Require a public email or phone in the member's About section. Unread profiles, headlines, posts and links alone do not qualify. No private contact lookup is performed.",
+            "default": false
+          },
+          "min_followers": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Followers",
+            "description": "Minimum LinkedIn follower count."
+          },
+          "max_followers": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Followers",
+            "description": "Maximum LinkedIn follower count."
+          },
+          "countries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Countries",
+            "description": "Countries the people are in, e.g. ['US', 'United Kingdom']. A result's profile has to show the place (its location, headline, bio or a flag; for creators also writing mostly in a script only that country uses, such as Georgian): one that is somewhere else, or shows no place, is left out. A place the query names (\"designers based in Latvia\") is checked the same way."
+          },
+          "keywords": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keywords",
+            "description": "Words that should appear in posts, headlines or about sections."
+          },
+          "exclude_keywords": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exclude Keywords",
+            "description": "Leave out profiles that mention these words."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LinkedInProfileSearchFilters"
+      }
+    },
+    "securitySchemes": {
+      "ApiKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Your Desearch API key from https://console.desearch.ai"
+      }
+    }
+  },
+  "security": [
+    {
+      "ApiKeyAuth": []
+    }
+  ]
+}
