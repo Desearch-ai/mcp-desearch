@@ -1,4 +1,4 @@
-# Desearch Web Search
+# Desearch
 
 Web search and page reading for Claude, from Desearch.
 
