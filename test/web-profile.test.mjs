@@ -9,6 +9,7 @@ import { startHttpServer } from "../build/http.js";
 import { SOCIAL_DOMAINS, STANDARD_PROFILE_TOOLS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
 import webHandler from "../api/mcp-web.js";
 import storeHandler from "../api/mcp-search.js";
+import xHandler from "../api/mcp-x.js";
 
 const WEB_TOOLS = ["extract", "fetch", "search", "search-api"];
 const CONTACT_TOOLS = [
@@ -29,6 +30,20 @@ const CONTACT_TOOLS = [
     "people-search-tasks",
 ];
 const STANDARD_TOOLS = [...WEB_TOOLS, ...CONTACT_TOOLS].sort();
+// The X read tools PR 127 took off /mcp; /mcp/x lists /mcp plus these.
+const X_READ = [
+    "x-links-search",
+    "x-post-by-id",
+    "x-post-replies",
+    "x-post-retweeters",
+    "x-posts-by-urls",
+    "x-posts-by-user",
+    "x-search",
+    "x-trends",
+    "x-user-posts",
+    "x-user-replies",
+];
+const X_TOOLS = [...STANDARD_TOOLS, ...X_READ].sort();
 
 // Every tool that /mcp has and /mcp/web must neither list nor run.
 const LEFT_OUT = [
@@ -324,6 +339,8 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
             assert.deepEqual(await list("/mcp"), STANDARD_TOOLS);
             assert.deepEqual(await list("/mcp/search"), STANDARD_TOOLS);
             assert.deepEqual(await list("/mcp/search/"), STANDARD_TOOLS);
+            assert.deepEqual(await list("/mcp/x"), X_TOOLS);
+            assert.deepEqual(await list("/mcp/x/"), X_TOOLS);
             process.env.DESEARCH_MCP_LEGACY_TOOLS = "0";
             assert.deepEqual(await list("/mcp"), STANDARD_TOOLS);
             process.env.DESEARCH_MCP_LEGACY_TOOLS = "1";
@@ -332,6 +349,7 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
             assert.ok(full.includes("x-search") && full.includes("balance") && full.includes("monitor-create"));
             assert.deepEqual(await list("/mcp/web"), WEB_TOOLS);
             assert.deepEqual(await list("/mcp/search"), STANDARD_TOOLS);
+            assert.deepEqual(await list("/mcp/x"), X_TOOLS);
         } finally {
             if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
             else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
@@ -367,7 +385,7 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
         assert.equal(keyless.status, 401);
         assert.match(keyless.headers.get("www-authenticate") ?? "", /resource_metadata="[^"]*\/\.well-known\/oauth-protected-resource\/mcp"/);
 
-        for (const path of ["/mcp/web", "/mcp/search"]) {
+        for (const path of ["/mcp/web", "/mcp/search", "/mcp/x"]) {
             const metadata = await fetch(`${base}/.well-known/oauth-protected-resource${path}`);
             assert.equal(metadata.status, 200);
             assert.match((await metadata.json()).resource, /\/mcp$/);
@@ -415,4 +433,48 @@ test("Vercel /api/mcp-search function serves the store profile", async () => {
         if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
         else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
     }
+});
+
+test("Vercel /api/mcp-x function serves /mcp plus the X read tools", async () => {
+    const previous = process.env.DESEARCH_MCP_LEGACY_TOOLS;
+    process.env.DESEARCH_MCP_LEGACY_TOOLS = "1";
+    try {
+        const response = await xHandler.fetch(
+            new Request("https://mcp.desearch.ai/api/mcp-x", {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+            })
+        );
+        assert.equal(response.status, 200);
+        assert.deepEqual((await response.json()).result.tools.map((tool) => tool.name).sort(), X_TOOLS);
+    } finally {
+        if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
+        else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
+    }
+});
+
+test("x profile (/mcp/x): everything /mcp lists, Agents included, plus exactly the X read tools; an X read runs", async () => {
+    let customer;
+    await connect(webServer({}, fakeAgents, "customer"), async (client) => {
+        customer = (await client.listTools()).tools.map((tool) => tool.name).sort();
+    });
+    const desearch = { xPostById: async ({ id }) => ({ id, text: "post about bittensor", url: `https://x.com/someone/status/${id}` }) };
+    await connect(webServer(desearch, fakeAgents, "x"), async (client) => {
+        const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
+        assert.ok(names.some((name) => name.startsWith("agent-")));
+        assert.deepEqual(names, [...customer, ...X_READ].sort());
+        for (const name of LEFT_OUT.filter((n) => !n.startsWith("x-") && !n.startsWith("agent-"))) {
+            assert.ok(!names.includes(name), name);
+        }
+        assert.ok((await client.listPrompts()).prompts.length > 0);
+        assert.match(client.getInstructions() ?? "", /x-search/);
+        const result = await client.callTool({ name: "x-post-by-id", arguments: { id: "123" } });
+        assert.ok(!result.isError, textOf(result));
+        assert.match(textOf(result), /bittensor/);
+    });
+    // Without the agents service /mcp/x is the four products plus the X read tools.
+    await connect(webServer({}, null, "x"), async (client) => {
+        assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), X_TOOLS);
+    });
 });

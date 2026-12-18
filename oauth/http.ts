@@ -24,6 +24,7 @@ const OAUTH_PATHS = new Set([
     "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-protected-resource/mcp/web",
     "/.well-known/oauth-protected-resource/mcp/search",
+    "/.well-known/oauth-protected-resource/mcp/x",
     "/.well-known/oauth-authorization-server",
     "/.well-known/openid-configuration",
     "/register",
@@ -169,12 +170,13 @@ export async function handleOAuthHttp(request: Request): Promise<Response | null
             }
             return await followShortLink(shortLink[1]);
         }
-        // /mcp/web and /mcp/search are paths under the resource /mcp: same metadata, same sign-in.
+        // /mcp/web, /mcp/search and /mcp/x are paths under the resource /mcp: same metadata, same sign-in.
         if (
             pathname === "/.well-known/oauth-protected-resource" ||
             pathname === "/.well-known/oauth-protected-resource/mcp" ||
             pathname === "/.well-known/oauth-protected-resource/mcp/web" ||
-            pathname === "/.well-known/oauth-protected-resource/mcp/search"
+            pathname === "/.well-known/oauth-protected-resource/mcp/search" ||
+            pathname === "/.well-known/oauth-protected-resource/mcp/x"
         ) {
             if (request.method !== "GET" && request.method !== "HEAD") {
                 return methodNotAllowed("GET");
