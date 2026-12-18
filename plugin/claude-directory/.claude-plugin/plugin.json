@@ -1,11 +1,11 @@
 {
-  "name": "desearch-web",
+  "name": "desearch",
   "displayName": "Desearch Web Search",
   "version": "0.15.0",
-  "description": "Web search on the Desearch index and reading of public web pages and PDFs. Four tools: search-api, search, fetch, extract. Does not search or read X or social network pages.",
+  "description": "Search the web and read public pages and PDFs from Claude, with ranked, cited results from the Desearch index.",
   "author": {
-    "name": "Desearch AI",
-    "url": "https://www.desearch.ai"
+    "name": "Desearch",
+    "url": "https://www.desearch.ai/"
   },
   "homepage": "https://github.com/Desearch-ai/mcp-desearch/tree/main/plugin/claude-directory",
   "repository": "https://github.com/Desearch-ai/mcp-desearch",

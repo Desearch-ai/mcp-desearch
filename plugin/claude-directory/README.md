@@ -24,8 +24,8 @@ All tools are read only.
 
 Each search or page read is a paid call billed to your Desearch account balance; prices are on https://www.desearch.ai/pricing. Pages are read from the public web only when you ask for them.
 
-- Privacy policy: https://www.desearch.ai/privacy-policy
-- Terms: https://www.desearch.ai/terms-of-service
+- Privacy policy: https://www.desearch.ai/privacy
+- Terms: https://www.desearch.ai/terms
 - Support: support@desearch.ai
 - Source: https://github.com/Desearch-ai/mcp-desearch
 
