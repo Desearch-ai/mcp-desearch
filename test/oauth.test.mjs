@@ -93,12 +93,12 @@ async function withServer(fn) {
     }
 }
 
-async function register(port, redirectUri) {
+async function register(port, redirectUri, clientName = "oauth-test") {
     const response = await fetch(`http://127.0.0.1:${port}/register`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-            client_name: "oauth-test",
+            client_name: clientName,
             redirect_uris: [redirectUri],
             grant_types: ["authorization_code", "refresh_token"],
             response_types: ["code"],
@@ -109,8 +109,8 @@ async function register(port, redirectUri) {
     return response.json();
 }
 
-async function authorizeAndToken(port, redirectUri) {
-    const client = await register(port, redirectUri);
+async function authorizeAndToken(port, redirectUri, clientName) {
+    const client = await register(port, redirectUri, clientName);
     const { verifier, challenge } = pkce();
     const state = "state-1";
     const resource = `http://127.0.0.1:${port}/mcp`;
@@ -1791,6 +1791,64 @@ test("VS Code hosted callback completes code and token exchange", async () => {
         assert.equal(body.token_type, "Bearer");
     });
 });
+
+// https://antigravity.google/docs/mcp/#redirect-uris-and-dynamic-client-registration
+const ANTIGRAVITY_CALLBACKS = [
+    ["Google Antigravity", "https://antigravity.google/oauth-callback"],
+    ["Google Antigravity Remote", "https://antigravity.google.com/oauth/callback"],
+];
+
+for (const [name, callback] of ANTIGRAVITY_CALLBACKS) {
+    test(`${name} registers and completes PKCE only with its registered callback`, async () => {
+        await withServer(async ({ port }) => {
+            const { client, resource } = await authorizeAndToken(port, callback, name);
+            assert.equal(client.client_name, name);
+            assert.deepEqual(client.redirect_uris, [callback]);
+            assert.equal(client.token_endpoint_auth_method, "none");
+
+            const otherCallback = ANTIGRAVITY_CALLBACKS.find(([, uri]) => uri !== callback)[1];
+            const url = new URL("/authorize", resource);
+            url.search = new URLSearchParams({
+                response_type: "code",
+                client_id: client.client_id,
+                redirect_uri: otherCallback,
+                code_challenge: pkce().challenge,
+                code_challenge_method: "S256",
+                state: "test",
+                resource,
+            });
+            const swapped = await fetch(url, { redirect: "manual" });
+            assert.equal(swapped.status, 400);
+            assert.equal(swapped.headers.get("location"), null);
+        });
+    });
+
+    test(`${name} registration rejects lookalikes and normalized callback variants`, async () => {
+        await withServer(async ({ port }) => {
+            const { origin, pathname } = new URL(callback);
+            for (const uri of [
+                `${origin}.example${pathname}`,
+                `${origin}:443${pathname}`,
+                `${origin}/other/..${pathname}`,
+                callback.replace("https:", "http:"),
+                callback.replace("https://", "https://user@"),
+                `${callback}/`,
+                `${callback}?x=1`,
+                `${callback}#fragment`,
+                `${callback}?`,
+                `${callback}#`,
+            ]) {
+                const response = await fetch(`http://127.0.0.1:${port}/register`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ client_name: name, redirect_uris: [uri] }),
+                });
+                assert.equal(response.status, 400, uri);
+                assert.equal((await response.json()).error, "invalid_redirect_uri", uri);
+            }
+        });
+    });
+}
 
 // Cursor 3.31.15 (cursor-mcp extension): the first registration lists its hosted
 // callback, a loopback one and its own scheme; after invalid_redirect_uri it

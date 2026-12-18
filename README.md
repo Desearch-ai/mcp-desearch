@@ -846,6 +846,7 @@ Allowed callback URLs:
 - `https://claude.com/api/mcp/auth_callback`
 - `https://chatgpt.com/connector_platform_oauth_redirect`
 - `https://chatgpt.com/connector/oauth/{callback_id}`
+- `https://antigravity.google/oauth-callback` (Google Antigravity App, CLI and IDE) and `https://antigravity.google.com/oauth/callback` (Google Antigravity Remote). Only these [exact callback URLs](https://antigravity.google/docs/mcp/#redirect-uris-and-dynamic-client-registration) are accepted for Antigravity.
 - `https://script.google.com/macros/d/1q3nQZY0VanjPTREexH3qUWIKQd4Ghd7_yFb5ElZ8YXiWolagOSlk2j-1/usercallback` (Desearch Google Workspace add-on; this script ID only)
 - `https://api.mcpbundles.com/oauth/callback/desearch-{id}` (MCPBundles Connect; `{id}` is MCPBundles' 8-character lower-case hex server id, for example `desearch-60432bc8`. Exactly this host and path: no port, query, fragment or extra path segment, and nothing else on that host)
 - `https://api.mcpbundles.com/oauth/callback/mcp-desearch-mcp-32e439677b` (the official Desearch listing bundle on MCPBundles; this exact URL only, same host and path rules as above)

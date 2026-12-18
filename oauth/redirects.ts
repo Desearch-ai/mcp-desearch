@@ -90,6 +90,12 @@ export function isAllowedRedirectUri(value: string): boolean {
     if (APP_SCHEME_REDIRECTS.has(value)) {
         return true;
     }
+    // Antigravity App/CLI/IDE and Remote Agents respectively. Compare the raw
+    // strings before URL parsing can normalize a port, path or empty query.
+    // https://antigravity.google/docs/mcp/#redirect-uris-and-dynamic-client-registration
+    if (value === "https://antigravity.google/oauth-callback" || value === "https://antigravity.google.com/oauth/callback") {
+        return true;
+    }
     let url: URL;
     try {
         url = new URL(value);
