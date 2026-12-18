@@ -1,6 +1,6 @@
 {
   "name": "desearch",
-  "displayName": "Desearch Web Search",
+  "displayName": "Desearch",
   "version": "0.15.0",
   "description": "Search the web and read public pages and PDFs from Claude, with ranked, cited results from the Desearch index.",
   "author": {
