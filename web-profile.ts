@@ -15,6 +15,11 @@
  *   and tiktok, instagram, facebook, youtube, reddit, threads. No web search, no page reading, no
  *   People/Company Search, no Monitors, no Agents tools or prompts, nothing that takes a free prompt
  *   for a model. Does not follow the legacy server setting.
+ * - "full" (/mcp/full): everything "customer" has (Agents too) plus the X and social read tools,
+ *   the twelve monitor-* tools, balance and web-search (FULL_PROFILE_TOOLS). Not the deprecated
+ *   ai-search, web-links-search, x-links-search and web-crawl. Because it has the social tools it
+ *   does not refuse or drop X and social pages (see `web` in createDesearchMcpServer). Does not
+ *   follow the legacy server setting.
  * - "legacy": every tool as before (X, social, ai-search, the old web and link tools,
  *   web-crawl, Monitors, balance, Agents). Only for /mcp, only when the server setting
  *   DESEARCH_MCP_LEGACY_TOOLS is 1 or true; off by default.
@@ -24,13 +29,15 @@
  * links to them, and search-api excludes their domains in the API call itself.
  */
 
-export type ServerProfile = "customer" | "store" | "web" | "x" | "social" | "legacy";
+export type ServerProfile = "customer" | "store" | "web" | "x" | "social" | "full" | "legacy";
 
 export const STORE_PROFILE_PATH = "/mcp/search";
 
 export const X_PROFILE_PATH = "/mcp/x";
 
 export const SOCIAL_PROFILE_PATH = "/mcp/social";
+
+export const FULL_PROFILE_PATH = "/mcp/full";
 
 /** The server setting that brings every old tool back on /mcp. Off unless 1 or true. */
 export function legacyToolsEnabled(): boolean {
@@ -44,7 +51,7 @@ export function defaultProfile(): ServerProfile {
 
 /** Whether a profile has the Desearch Agents tools and prompts. */
 export function profileHasAgents(profile: ServerProfile): boolean {
-    return profile === "customer" || profile === "x" || profile === "legacy";
+    return profile === "customer" || profile === "x" || profile === "full" || profile === "legacy";
 }
 
 export const WEB_PROFILE_PATH = "/mcp/web";
@@ -113,6 +120,35 @@ export const SOCIAL_PROFILE_TOOLS: ReadonlySet<string> = new Set([
     "threads",
 ]);
 
+/** The twelve Monitors tools. */
+export const MONITOR_TOOLS: readonly string[] = [
+    "monitor-create",
+    "monitor-estimate",
+    "monitor-list",
+    "monitor-get",
+    "monitor-update",
+    "monitor-delete",
+    "monitor-trigger",
+    "monitor-runs",
+    "monitor-run",
+    "monitor-items",
+    "monitor-webhook-test",
+    "monitor-webhook-rotate-secret",
+];
+
+/**
+ * The full profile's tools besides Agents: the four products, the X and social read tools,
+ * Monitors, balance and web-search. Left out because they are deprecated: ai-search,
+ * web-links-search, x-links-search, web-crawl.
+ */
+export const FULL_PROFILE_TOOLS: ReadonlySet<string> = new Set([
+    ...STANDARD_PROFILE_TOOLS,
+    ...SOCIAL_PROFILE_TOOLS,
+    ...MONITOR_TOOLS,
+    "balance",
+    "web-search",
+]);
+
 /** Whether a profile registers a tool. Agents tools are decided by profileHasAgents. */
 export function profileHasTool(profile: ServerProfile, name: string, agentTool = false): boolean {
     if (profile === "legacy") {
@@ -123,6 +159,9 @@ export function profileHasTool(profile: ServerProfile, name: string, agentTool =
     }
     if (profile === "social") {
         return SOCIAL_PROFILE_TOOLS.has(name);
+    }
+    if (profile === "full") {
+        return FULL_PROFILE_TOOLS.has(name);
     }
     if (profile === "x" && X_READ_TOOLS.has(name)) {
         return true;
@@ -170,8 +209,23 @@ export const STANDARD_PROFILE_INSTRUCTIONS =
 export const X_PROFILE_INSTRUCTIONS =
     "The X tools read public X (Twitter) data: x-search searches posts with filters, x-links-search finds post links for a prompt, x-posts-by-urls and x-post-by-id read posts, x-posts-by-user and x-user-posts read a user's posts, x-user-replies a user's replies, x-post-replies and x-post-retweeters the replies and reposts of a post, and x-trends the trending topics for a location. Each X read is billed to the user's Desearch balance.";
 
-export const SOCIAL_PROFILE_INSTRUCTIONS =
-    "Read public X (Twitter) and social network data with Desearch. X: x-search searches posts with filters, x-posts-by-urls and x-post-by-id read posts, x-posts-by-user and x-user-posts read a user's posts, x-user-replies a user's replies, x-post-replies and x-post-retweeters the replies and reposts of a post, and x-trends the trending topics for a location. tiktok, instagram, facebook, youtube, reddit and threads read public posts, profiles, comments, hashtags, YouTube transcripts and channels, and subreddits: set action and that action's arguments; list actions return next_cursor for the next page where the platform has one. These tools only read; each read is billed to the user's Desearch balance. Calls need a Desearch account (sign in) or API key.";
+const SOCIAL_READ_INSTRUCTIONS =
+    "Read public X (Twitter) and social network data with Desearch. X: x-search searches posts with filters, x-posts-by-urls and x-post-by-id read posts, x-posts-by-user and x-user-posts read a user's posts, x-user-replies a user's replies, x-post-replies and x-post-retweeters the replies and reposts of a post, and x-trends the trending topics for a location. tiktok, instagram, facebook, youtube, reddit and threads read public posts, profiles, comments, hashtags, YouTube transcripts and channels, and subreddits: set action and that action's arguments; list actions return next_cursor for the next page where the platform has one.";
+
+export const SOCIAL_PROFILE_INSTRUCTIONS = `${SOCIAL_READ_INSTRUCTIONS} These tools only read; each read is billed to the user's Desearch balance. Calls need a Desearch account (sign in) or API key.`;
+
+/** The people and company part of the standard text, without its first sentences and closing line. */
+const CONTACT_INSTRUCTIONS = STANDARD_PROFILE_INSTRUCTIONS.slice(WEB_INSTRUCTIONS.length, -" Calls need a Desearch account (sign in) or API key.".length);
+
+/** Web Search and Extract as the full profile has them: no X or social page refusal, plus web-search. */
+const FULL_WEB_INSTRUCTIONS = `${WEB_INSTRUCTIONS.replace(" Web search and page reading do not search or read X or social network pages.", "")} web-search returns ranked titles, links and snippets.`;
+
+const FULL_MONITOR_INSTRUCTIONS =
+    " Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-estimate prices a monitor first, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-list and monitor-get read monitors, monitor-items, monitor-runs and monitor-run read what they found, monitor-update changes or pauses one, monitor-trigger runs it now, monitor-delete removes it, and monitor-webhook-test and monitor-webhook-rotate-secret manage its webhook.";
+
+/** /mcp/full: the customer text (Agents are added by the caller) with X, social, Monitors, balance and web-search. */
+export const FULL_PROFILE_INSTRUCTIONS =
+    `${FULL_WEB_INSTRUCTIONS}${CONTACT_INSTRUCTIONS} ${SOCIAL_READ_INSTRUCTIONS}${FULL_MONITOR_INSTRUCTIONS} balance returns what the billing account can still spend in USD (free for account-wide and admitted isolated keys). Each X and social read is billed to the user's Desearch balance. Calls need a Desearch account (sign in) or API key.`;
 
 export const SOCIAL_PAGE_REFUSAL =
     "This connector does not read X or social network pages. Pass the URL of a page on the open web.";

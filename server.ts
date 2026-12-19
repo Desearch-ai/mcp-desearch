@@ -21,6 +21,7 @@ import {
     SOCIAL_PAGE_REFUSAL,
     STANDARD_PROFILE_INSTRUCTIONS,
     WEB_PROFILE_INSTRUCTIONS,
+    FULL_PROFILE_INSTRUCTIONS,
     SOCIAL_PROFILE_INSTRUCTIONS,
     X_PROFILE_INSTRUCTIONS,
     defaultProfile,
@@ -1351,7 +1352,9 @@ export function createDesearchMcpServer(
 ): McpServer {
     // Only the legacy profile (a server setting, off by default) has the old tools.
     const legacy = profile === "legacy";
-    const web = !legacy;
+    // `web` decides whether page reading refuses X and social pages and search drops links to them
+    // (socialPage, keepWeb, withSocialExcluded below). Legacy and full have the social tools, so neither does.
+    const web = !legacy && profile !== "full";
     // A tool the profile does not have is not registered: neither listed nor callable
     // by name (the SDK answers "Tool ... not found"). See web-profile.ts.
     const registerTool = (server: McpServer, apiKey: string, name: string, ...rest: GuardedToolRest): void => {
@@ -1392,6 +1395,7 @@ export function createDesearchMcpServer(
         {
             instructions: profile === "social" ? SOCIAL_PROFILE_INSTRUCTIONS : profile === "web" ? WEB_PROFILE_INSTRUCTIONS : profile === "store" ? STANDARD_PROFILE_INSTRUCTIONS :
                 profile === "customer" ? (agents ? `${AGENT_LEAD} ` : "") + STANDARD_PROFILE_INSTRUCTIONS + (agents ? AGENT_INSTRUCTIONS : "") :
+                profile === "full" ? (agents ? `${AGENT_LEAD} ` : "") + FULL_PROFILE_INSTRUCTIONS + (agents ? AGENT_INSTRUCTIONS : "") :
                 profile === "x" ? (agents ? `${AGENT_LEAD} ` : "") + STANDARD_PROFILE_INSTRUCTIONS + ` ${X_PROFILE_INSTRUCTIONS}` + (agents ? AGENT_INSTRUCTIONS : "") :
                 (agents ? `${AGENT_LEAD} ` : "") +
                 "Search the public web and X with Desearch. search-api is the main web search, on the Desearch index: ranked pages with the passage that best matches the query, and with summary: true a short answer with numbered citations. Use search for titles and links, then fetch with a result URL to read the page. ai-search (X posts and web with an optional AI summary) is the older route, kept for existing users: prefer search-api for the web and x-search for X posts. Other tools cover X posts and page extraction. tiktok, facebook, instagram, youtube, reddit, and threads read public social data (posts, profiles, comments, hashtags, YouTube transcripts and channels, subreddits); list actions return next_cursor for the next page where the platform has one. People Search finds people and creators on X, YouTube, LinkedIn, and TikTok: people-search starts a paid job billed to the user's Desearch balance, people-search-status reads progress, people-search-pause, people-search-resume, and people-search-cancel pause, resume, or cancel it, and people-search-export returns the people found as CSV or JSON Lines. Company Search finds companies on the web from a description and Company Enrich reads the domains you send; both collect public emails, phones, social profiles, and leaders (CEO, founders, CTO, CFO): company-search and company-enrich start paid jobs billed to the user's Desearch balance, company-search-status reads progress and the companies, and company-search-pause, company-search-resume, and company-search-cancel pause, resume, or cancel a task. Set company-search's max_cost_usd only when the user agreed to that budget: it bills search effort even when few companies are found. Track mentions (the Monitors API) reruns a search over web, X, Reddit, YouTube, Threads, TikTok, and Meta Ad Library ads (or watches chosen accounts there and on Instagram and Facebook) on a schedule and keeps only new, relevant items: the posts, articles, videos, and ads that mention a brand, a competitor, or a topic. When someone wants to track mentions, monitor-create sets one up (free; each run is billed to the user's Desearch balance), monitor-items and monitor-runs read what it found, monitor-update changes or pauses it, monitor-trigger runs it now, and monitor-delete removes it. balance returns what the billing account can still spend in USD (free for account-wide and admitted isolated keys). Calls need a Desearch API key." +
@@ -3312,7 +3316,9 @@ export function createDesearchMcpServer(
         registerAgentTools(
             (name, title, description, inputSchema, handler, annotations) => {
                 if (profileHasTool(profile, name, true)) {
-                    registerGuardedTool(verifyPolicy, server, apiKey, name, title, description, inputSchema, handler, undefined, annotations);
+                    // /mcp/full has no web-crawl: the one Agents text that names it points at fetch alone there.
+                    const text = profile === "full" ? description.replaceAll("fetch or web-crawl", "fetch") : description;
+                    registerGuardedTool(verifyPolicy, server, apiKey, name, title, text, inputSchema, handler, undefined, annotations);
                 }
             },
             agents,
