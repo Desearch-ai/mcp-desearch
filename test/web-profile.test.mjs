@@ -7,11 +7,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createDesearchMcpServer } from "../build/server.js";
 import { startHttpServer } from "../build/http.js";
-import { SOCIAL_DOMAINS, SOCIAL_PROFILE_TOOLS, STANDARD_PROFILE_TOOLS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
+import { FULL_PROFILE_TOOLS, SOCIAL_DOMAINS, SOCIAL_PROFILE_TOOLS, STANDARD_PROFILE_TOOLS, WEB_PROFILE_TOOLS, isSocialUrl } from "../build/web-profile.js";
 import webHandler from "../api/mcp-web.js";
 import storeHandler from "../api/mcp-search.js";
 import xHandler from "../api/mcp-x.js";
 import socialHandler from "../api/mcp-social.js";
+import fullHandler from "../api/mcp-full.js";
 
 const WEB_TOOLS = ["extract", "fetch", "search", "search-api"];
 const CONTACT_TOOLS = [
@@ -49,6 +50,10 @@ const X_TOOLS = [...STANDARD_TOOLS, ...X_READ].sort();
 // /mcp/social: reads only. The X read tools but x-links-search (deprecated, takes a free prompt), and the six social tools.
 const SOCIAL_NETWORKS = ["facebook", "instagram", "reddit", "threads", "tiktok", "youtube"];
 const SOCIAL_TOOLS = [...X_READ.filter((name) => name !== "x-links-search"), ...SOCIAL_NETWORKS].sort();
+// /mcp/full: /mcp, the social tools, the 12 monitor tools, balance and web-search. Not the four deprecated tools.
+const MONITOR_TOOLS = ["monitor-create","monitor-estimate","monitor-list","monitor-get","monitor-update","monitor-delete","monitor-trigger","monitor-runs","monitor-run","monitor-items","monitor-webhook-test","monitor-webhook-rotate-secret"];
+const DEPRECATED = ["ai-search", "web-links-search", "x-links-search", "web-crawl"];
+const FULL_TOOLS = [...STANDARD_TOOLS, ...SOCIAL_TOOLS, ...MONITOR_TOOLS, "balance", "web-search"].sort();
 // The Desearch Agents tools and prompts, where the agents service is configured (/mcp and /mcp/x only).
 const AGENT_TOOLS = ["agent-account-disconnect","agent-account-settings","agent-board","agent-brief","agent-campaign-pause","agent-campaign-report","agent-campaign-retry","agent-campaigns","agent-channel-check","agent-connect-link","agent-contact-timeline","agent-contact-update","agent-contacts","agent-contacts-delete","agent-digest","agent-domain-buy","agent-domain-mailbox-cancel","agent-domain-mailboxes-add","agent-domains","agent-domains-search","agent-draft-campaign","agent-group-delete","agent-group-update","agent-import-link","agent-keep-finding","agent-launch","agent-lead-agents","agent-lead-create","agent-lead-propose","agent-lead-run","agent-lead-update","agent-leads","agent-message","agent-replies","agent-reply","agent-reply-instructions","agent-reply-mode","agent-reply-suggest","agent-save-list","agent-signals","agent-spend","agent-start","agent-status"];
 const AGENT_PROMPT_NAMES = ["what-can-desearch-do","find-customers","check-answers","outreach-agent","b2b-sales-agent","local-business-agent","creators-agent","social-listening-agent","competitor-crowd-agent","partnerships-agent","backlinks-agent","buying-signals-agent","recruiting-agent","investors-agent"];
@@ -59,6 +64,7 @@ const ADDRESSES = {
     web: { path: "/mcp/web", on: WEB_TOOLS, off: WEB_TOOLS, prompts: [] },
     x: { path: "/mcp/x", on: [...X_TOOLS, ...AGENT_TOOLS].sort(), off: X_TOOLS, prompts: AGENT_PROMPT_NAMES },
     social: { path: "/mcp/social", on: SOCIAL_TOOLS, off: SOCIAL_TOOLS, prompts: [] },
+    full: { path: "/mcp/full", on: [...FULL_TOOLS, ...AGENT_TOOLS].sort(), off: FULL_TOOLS, prompts: AGENT_PROMPT_NAMES },
 };
 
 // Every tool that /mcp has and /mcp/web must neither list nor run.
@@ -158,7 +164,7 @@ test("web profile lists only the web tools, even with the agents service configu
     });
 });
 
-for (const [profile, refused] of [["customer", LEFT_OUT.filter((n) => !n.startsWith("agent-"))], ["store", LEFT_OUT], ["web", [...LEFT_OUT, ...CONTACT_TOOLS]], ["social", [...LEFT_OUT.filter((n) => !SOCIAL_TOOLS.includes(n)), ...CONTACT_TOOLS, ...WEB_TOOLS, "x-links-search", "balance", "monitor-items", "web-search", "ai-search"]]]) test(`${profile} profile refuses every left-out tool called by name, before any API call`, async () => {
+for (const [profile, refused] of [["customer", LEFT_OUT.filter((n) => !n.startsWith("agent-"))], ["store", LEFT_OUT], ["web", [...LEFT_OUT, ...CONTACT_TOOLS]], ["social", [...LEFT_OUT.filter((n) => !SOCIAL_TOOLS.includes(n)), ...CONTACT_TOOLS, ...WEB_TOOLS, "x-links-search", "balance", "monitor-items", "web-search", "ai-search"]], ["full", DEPRECATED]]) test(`${profile} profile refuses every left-out tool called by name, before any API call`, async () => {
     const calls = [];
     const spy = new Proxy({}, { get: (_t, method) => async () => { calls.push(method); return {}; } });
     await connect(webServer(spy, fakeAgents, profile), async (client) => {
@@ -359,7 +365,10 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
             assert.deepEqual(await list("/mcp/x/"), X_TOOLS);
             assert.deepEqual(await list("/mcp/social"), SOCIAL_TOOLS);
             assert.deepEqual(await list("/mcp/social/"), SOCIAL_TOOLS);
+            assert.deepEqual(await list("/mcp/full"), FULL_TOOLS);
+            assert.deepEqual(await list("/mcp/full/"), FULL_TOOLS);
             process.env.DESEARCH_MCP_LEGACY_TOOLS = "0";
+            assert.deepEqual(await list("/mcp/full"), FULL_TOOLS);
             assert.deepEqual(await list("/mcp/social"), SOCIAL_TOOLS);
             assert.deepEqual(await list("/mcp"), STANDARD_TOOLS);
             process.env.DESEARCH_MCP_LEGACY_TOOLS = "1";
@@ -370,6 +379,7 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
             assert.deepEqual(await list("/mcp/search"), STANDARD_TOOLS);
             assert.deepEqual(await list("/mcp/x"), X_TOOLS);
             assert.deepEqual(await list("/mcp/social"), SOCIAL_TOOLS);
+            assert.deepEqual(await list("/mcp/full"), FULL_TOOLS);
         } finally {
             if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
             else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
@@ -405,7 +415,7 @@ test("HTTP: /mcp/web lists the web tools keyless, /mcp keeps the full list, and 
         assert.equal(keyless.status, 401);
         assert.match(keyless.headers.get("www-authenticate") ?? "", /resource_metadata="[^"]*\/\.well-known\/oauth-protected-resource\/mcp"/);
 
-        for (const path of ["/mcp/web", "/mcp/search", "/mcp/x", "/mcp/social"]) {
+        for (const path of ["/mcp/web", "/mcp/search", "/mcp/x", "/mcp/social", "/mcp/full"]) {
             const metadata = await fetch(`${base}/.well-known/oauth-protected-resource${path}`);
             assert.equal(metadata.status, 200);
             assert.match((await metadata.json()).resource, /\/mcp$/);
@@ -523,6 +533,11 @@ test("vercel.json routes /mcp/social, with and without the slash, and its OAuth 
     const to = (source) => config.rewrites.find((rewrite) => rewrite.source === source)?.destination;
     assert.equal(to("/mcp/social"), "/api/mcp-social");
     assert.equal(to("/mcp/social/"), "/api/mcp-social");
+    assert.equal(to("/mcp/full"), "/api/mcp-full");
+    assert.equal(to("/mcp/full/"), "/api/mcp-full");
+    assert.equal(to("/.well-known/oauth-protected-resource/mcp/full"), "/api/oauth-protected-resource-mcp");
+    assert.equal(config.functions["api/mcp-full.js"].maxDuration, config.functions["api/mcp-x.js"].maxDuration);
+    assert.equal(to("/mcp/social"), "/api/mcp-social");
     assert.equal(to("/.well-known/oauth-protected-resource/mcp/social"), "/api/oauth-protected-resource-mcp");
     assert.equal(config.functions["api/mcp-social.js"].maxDuration, config.functions["api/mcp-x.js"].maxDuration);
     // The four older addresses keep their routes.
@@ -605,6 +620,7 @@ test("HTTP: every address answers a keyless tools/call with 401 and refuses a le
             "/mcp/search": ["x-search", "balance", "agent-start", "people-search-extra"],
             "/mcp/web": ["x-search", "people-search", "agent-start"],
             "/mcp/x": ["balance", "tiktok", "monitor-create", "ai-search"],
+            "/mcp/full": ["ai-search", "web-links-search", "x-links-search", "web-crawl", "agent-nope"],
             "/mcp/social": ["x-links-search", "search-api", "search", "fetch", "extract", "web-search", "ai-search", "balance", "people-search", "company-search", "monitor-create", "agent-start", "agent-launch"],
         };
         for (const [path, names] of Object.entries(left)) {
@@ -676,5 +692,77 @@ test("social profile: an X read runs and a social read reaches the API on /mcp/s
         // The same page tools still refuse nothing they did not refuse before: unknown tools stay unknown.
         const refused = await client.callTool({ name: "x-links-search", arguments: { prompt: "anything" } }).catch((error) => ({ isError: true, content: [{ text: String(error) }] }));
         assert.equal(refused.isError, true);
+    });
+});
+
+test("Vercel /api/mcp-full function serves the full profile", async () => {
+    const previous = process.env.DESEARCH_MCP_LEGACY_TOOLS;
+    process.env.DESEARCH_MCP_LEGACY_TOOLS = "1";
+    try {
+        const response = await fullHandler.fetch(
+            new Request("https://mcp.desearch.ai/api/mcp-full", {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+            })
+        );
+        assert.equal(response.status, 200);
+        assert.deepEqual((await response.json()).result.tools.map((tool) => tool.name).sort(), FULL_TOOLS);
+    } finally {
+        if (previous === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
+        else process.env.DESEARCH_MCP_LEGACY_TOOLS = previous;
+    }
+});
+
+test("full profile (/mcp/full): 48 tools, 91 with Agents; no tool text or instruction names a deprecated tool; instructions cover what it has", async () => {
+    assert.equal(FULL_TOOLS.length, 48);
+    assert.equal(AGENT_TOOLS.length, 43);
+    assert.deepEqual([...FULL_PROFILE_TOOLS].sort(), FULL_TOOLS);
+    const mentions = (text, name) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text);
+    for (const agents of [fakeAgents, null]) {
+        await connect(webServer({}, agents, "full"), async (client) => {
+            const { tools } = await client.listTools();
+            assert.equal(tools.length, agents ? 91 : 48);
+            const info = client.getInstructions() ?? "";
+            for (const tool of tools) {
+                const text = JSON.stringify([tool.title, tool.description, tool.inputSchema]);
+                for (const name of DEPRECATED) {
+                    assert.ok(!mentions(text, name), `${tool.name} names ${name}`);
+                }
+            }
+            for (const name of DEPRECATED) {
+                assert.ok(!mentions(info, name), `instructions name ${name}`);
+            }
+            for (const name of ["search-api", "web-search", "extract", "people-search", "company-search", "balance", "x-search", "tiktok", "youtube", "threads", "monitor-create", "monitor-estimate"]) {
+                assert.ok(mentions(info, name), `instructions name ${name}`);
+            }
+            for (const name of MONITOR_TOOLS) {
+                assert.ok(mentions(info, name), `instructions name ${name}`);
+            }
+            assert.doesNotMatch(info, /do not search or read X or social network pages/);
+            assert.equal(/agent-start/.test(info), Boolean(agents));
+        });
+    }
+});
+
+test("full profile keeps X and social pages: extract, fetch and search neither refuse nor drop them, like legacy", async () => {
+    const calls = [];
+    const fake = {
+        async extract(payload) {
+            calls.push(payload.url);
+            return { content: "page text" };
+        },
+        async webSearch() {
+            return { data: [{ title: "Desearch", link: "https://desearch.ai/" }, { title: "A post", link: "https://x.com/a/status/1" }] };
+        },
+    };
+    await connect(webServer(fake, null, "full"), async (client) => {
+        for (const [name, args] of [["extract", { url: "https://x.com/a" }], ["fetch", { id: "https://www.linkedin.com/in/someone" }]]) {
+            const result = await client.callTool({ name, arguments: args });
+            assert.equal(result.isError, undefined, name);
+        }
+        assert.deepEqual(calls, ["https://x.com/a", "https://www.linkedin.com/in/someone"]);
+        const search = await client.callTool({ name: "search", arguments: { query: "desearch" } });
+        assert.deepEqual(search.structuredContent.results.map((r) => r.url), ["https://desearch.ai/", "https://x.com/a/status/1"]);
     });
 });

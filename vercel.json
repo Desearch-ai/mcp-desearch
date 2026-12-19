@@ -15,9 +15,12 @@
         { "source": "/mcp/x/", "destination": "/api/mcp-x" },
         { "source": "/mcp/social", "destination": "/api/mcp-social" },
         { "source": "/mcp/social/", "destination": "/api/mcp-social" },
+        { "source": "/mcp/full", "destination": "/api/mcp-full" },
+        { "source": "/mcp/full/", "destination": "/api/mcp-full" },
         { "source": "/.well-known/oauth-protected-resource/mcp/search", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource/mcp/x", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource/mcp/social", "destination": "/api/oauth-protected-resource-mcp" },
+        { "source": "/.well-known/oauth-protected-resource/mcp/full", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource/mcp/web", "destination": "/api/oauth-protected-resource-mcp" },
         { "source": "/.well-known/oauth-protected-resource", "destination": "/api/oauth-protected-resource" },
         { "source": "/.well-known/oauth-protected-resource/mcp", "destination": "/api/oauth-protected-resource-mcp" },
@@ -90,6 +93,9 @@
             "maxDuration": 120
         },
         "api/mcp-social.js": {
+            "maxDuration": 120
+        },
+        "api/mcp-full.js": {
             "maxDuration": 120
         },
         "api/hubspot.js": {
