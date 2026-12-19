@@ -584,6 +584,8 @@ test("every address lists exactly its tools and prompts over HTTP, with the agen
 });
 
 test("HTTP: every address answers a keyless tools/call with 401 and refuses a left-out tool by name before any API call", async () => {
+    const legacySetting = process.env.DESEARCH_MCP_LEGACY_TOOLS;
+    delete process.env.DESEARCH_MCP_LEGACY_TOOLS; // npm test sets it to 1; /mcp then has the old tools
     const server = await startHttpServer({ port: 0 });
     const previous = getGlobalDispatcher();
     const agent = new MockAgent();
@@ -619,6 +621,8 @@ test("HTTP: every address answers a keyless tools/call with 401 and refuses a le
             }
         }
     } finally {
+        if (legacySetting === undefined) delete process.env.DESEARCH_MCP_LEGACY_TOOLS;
+        else process.env.DESEARCH_MCP_LEGACY_TOOLS = legacySetting;
         setGlobalDispatcher(previous);
         await agent.close();
         await server.close();
