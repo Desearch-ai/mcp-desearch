@@ -21,6 +21,7 @@ import {
     SOCIAL_PAGE_REFUSAL,
     STANDARD_PROFILE_INSTRUCTIONS,
     WEB_PROFILE_INSTRUCTIONS,
+    SOCIAL_PROFILE_INSTRUCTIONS,
     X_PROFILE_INSTRUCTIONS,
     defaultProfile,
     dropSocialLinks,
@@ -1389,7 +1390,7 @@ export function createDesearchMcpServer(
     const server = new McpServer(
         serverInfo,
         {
-            instructions: profile === "web" ? WEB_PROFILE_INSTRUCTIONS : profile === "store" ? STANDARD_PROFILE_INSTRUCTIONS :
+            instructions: profile === "social" ? SOCIAL_PROFILE_INSTRUCTIONS : profile === "web" ? WEB_PROFILE_INSTRUCTIONS : profile === "store" ? STANDARD_PROFILE_INSTRUCTIONS :
                 profile === "customer" ? (agents ? `${AGENT_LEAD} ` : "") + STANDARD_PROFILE_INSTRUCTIONS + (agents ? AGENT_INSTRUCTIONS : "") :
                 profile === "x" ? (agents ? `${AGENT_LEAD} ` : "") + STANDARD_PROFILE_INSTRUCTIONS + ` ${X_PROFILE_INSTRUCTIONS}` + (agents ? AGENT_INSTRUCTIONS : "") :
                 (agents ? `${AGENT_LEAD} ` : "") +

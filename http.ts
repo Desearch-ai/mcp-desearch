@@ -14,7 +14,7 @@ import { wwwAuthenticate, type WwwChallenge } from "./oauth/metadata.js";
 import { extractDesearchApiKey } from "./request-key.js";
 import { createDesearchMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { verifyRetentionPolicy } from "./retention-policy.js";
-import { STORE_PROFILE_PATH, WEB_PROFILE_PATH, X_PROFILE_PATH, defaultProfile, type ServerProfile } from "./web-profile.js";
+import { SOCIAL_PROFILE_PATH, STORE_PROFILE_PATH, WEB_PROFILE_PATH, X_PROFILE_PATH, defaultProfile, type ServerProfile } from "./web-profile.js";
 
 export { extractDesearchApiKey };
 
@@ -93,6 +93,11 @@ function isStoreMcpPath(pathname: string): boolean {
 /** The X endpoint (web-profile.ts): /mcp plus the X read tools. Also under /mcp. */
 function isXMcpPath(pathname: string): boolean {
     return pathname === X_PROFILE_PATH || pathname === "/api/mcp-x";
+}
+
+/** The social endpoint (web-profile.ts): X and social network reads only. Also under /mcp. */
+function isSocialMcpPath(pathname: string): boolean {
+    return pathname === SOCIAL_PROFILE_PATH || pathname === "/api/mcp-social";
 }
 
 function isHealthPath(pathname: string): boolean {
@@ -508,7 +513,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
     const webPath = isWebMcpPath(pathname);
     const storePath = isStoreMcpPath(pathname);
     const xPath = isXMcpPath(pathname);
-    if (!isMcpPath(pathname) && !webPath && !storePath && !xPath) {
+    const socialPath = isSocialMcpPath(pathname);
+    if (!isMcpPath(pathname) && !webPath && !storePath && !xPath && !socialPath) {
         return withCors(
             new Response(JSON.stringify({ error: "Not found" }), {
                 status: 404,
@@ -552,8 +558,8 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = "";
     }
 
-    // /mcp: customer, or legacy when the server setting is on. /mcp/search: store. /mcp/web: web. /mcp/x: x.
-    const profile: ServerProfile = webPath ? "web" : storePath ? "store" : xPath ? "x" : defaultProfile();
+    // /mcp: customer, or legacy when the server setting is on. /mcp/search: store. /mcp/web: web. /mcp/x: x. /mcp/social: social.
+    const profile: ServerProfile = webPath ? "web" : storePath ? "store" : xPath ? "x" : socialPath ? "social" : defaultProfile();
     const server = createDesearchMcpServer(apiKey, undefined, undefined, undefined, undefined, undefined, verifyRetentionPolicy, profile);
     const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
