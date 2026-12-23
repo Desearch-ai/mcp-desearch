@@ -58,7 +58,7 @@ Example output (one of the 10 results shown, its passage shortened):
 }
 ```
 
-The tool returns that JSON as pretty-printed text, with the call's cost in `_meta`: `{ "content": [{ "type": "text", "text": "<json above>" }], "_meta": { "cost_usd": 0.003, "usage_count": 10 } }`.
+The tool returns that JSON as pretty-printed text in a first text block, then a second text block with the cost, and the cost again in `_meta`: `{ "content": [{ "type": "text", "text": "<json above>" }, { "type": "text", "text": "Cost of this call: $0.003 from the Desearch balance." }], "_meta": { "cost_usd": 0.003, "usage_count": 10 } }`.
 
 Hosted `https://mcp.desearch.ai/mcp` offers Web Search (the Search API: ranked pages with the best-matching passage), page extraction, People Search (find people and creators on X, YouTube, LinkedIn, and TikTok), Company Search (find companies on the web, or enrich domains you have, with their public contacts and leaders), and, after sign-in or with a key, the Desearch Agents tools. Bring your own Desearch API key. Web Search and Extract on `/mcp` do not search or read X or social network pages.
 
@@ -147,11 +147,14 @@ The X read tools above that return posts or users (`x-search`, `x-posts-by-user`
 
 ### Cost of each call
 
-Every tool result from a billed Desearch API call carries that call's cost in the result's `_meta`: `cost_usd` (USD) and `usage_count` (billed units), from the API's `X-Desearch-Cost-Usd` and `X-Desearch-Usage-Count` response headers. This holds for every result shape, including tools whose result is a list or plain text (`x-search`, `x-posts-by-user`, `extract`). The result content and `structuredContent` are unchanged. A free call reports `cost_usd: 0`; a failed call and a call with no cost headers carry no `_meta` cost. Example `tools/call` result:
+Every tool result from a billed Desearch API call carries that call's cost in the result's `_meta`: `cost_usd` (USD) and `usage_count` (billed units), from the API's `X-Desearch-Cost-Usd` and `X-Desearch-Usage-Count` response headers. This holds for every result shape, including tools whose result is a list or plain text (`x-search`, `x-posts-by-user`, `extract`). Because some clients never show `_meta` to the model, a successful call whose result carries a `_meta` cost also gets one more text block at the end of `content`: `Cost of this call: $<cost> from the Desearch balance.` (for `people-search`, `company-search` and `company-enrich` with a cost above zero: `Cost of this call: $<cost> held from the Desearch balance; the person pays only for what it delivers, and the rest comes back when it ends.`). The other content blocks are unchanged. `structuredContent` is unchanged, except that a `structuredContent.metadata` whose values are all strings (as on `fetch`) also gets `cost`, for example `"$0.0005 from the Desearch balance"`. A free call reports `cost_usd: 0`; a failed call and a call with no cost headers carry no `_meta` cost and no cost block. Example `tools/call` result:
 
 ```json
 {
-  "content": [{ "type": "text", "text": "[ ... posts ... ]" }],
+  "content": [
+    { "type": "text", "text": "[ ... posts ... ]" },
+    { "type": "text", "text": "Cost of this call: $0.0015 from the Desearch balance." }
+  ],
   "_meta": { "cost_usd": 0.0015, "usage_count": 10 }
 }
 ```
