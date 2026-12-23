@@ -121,6 +121,20 @@ export interface Kv {
 const PREFIX = "desearch:oauth:";
 const FAMILY_PREFIX = PREFIX + "family:";
 const REVOKED_PREFIX = PREFIX + "family-revoked:";
+const WORKSPACE_FAMILY_PREFIX = PREFIX + "workspace-family:";
+const WORKSPACE_PENDING_PREFIX = PREFIX + "workspace-retire-pending:";
+const WORKSPACE_ID_TOKEN_PREFIX = PREFIX + "workspace-id-token:";
+const WORKSPACE_ID_TOKEN_FAMILY_PREFIX = PREFIX + "workspace-id-token-family:";
+
+export interface WorkspaceFamilyRecord {
+    keyId: string;
+    clientId: string;
+}
+
+export interface PendingRetireRecord {
+    familyId: string;
+    clientId: string;
+}
 
 export function clientTtlSec(): number {
     return positiveInt(process.env.OAUTH_CLIENT_TTL_SEC, 60 * 60 * 24 * 90, 3600, 60 * 60 * 24 * 365 * 5);
@@ -308,7 +322,7 @@ export class KvOAuthStore {
         options: { clientId: string; canonicalResource: string; presentedResource: string | null }
     ): Promise<
         | { ok: true; accessToken: string; refreshToken: string; scope: string; expiresIn: number }
-        | { ok: false; error: "invalid_grant" | "invalid_target"; description: string }
+        | { ok: false; error: "invalid_grant" | "invalid_target"; description: string; revokedFamilyId?: string }
     > {
         const hash = sha256(token);
         const claimed = await this.kv.claimRefresh({
@@ -334,6 +348,12 @@ export class KvOAuthStore {
         }
         if (claimed.status === "reused" && claimed.familyId) {
             await this.revokeFamily(claimed.familyId);
+            return {
+                ok: false,
+                error: "invalid_grant",
+                description: "The refresh token is invalid or was already used.",
+                revokedFamilyId: claimed.familyId,
+            };
         }
         if (claimed.status !== "ok" || !claimed.recordJson) {
             return {
@@ -378,6 +398,11 @@ export class KvOAuthStore {
                 description: "The refresh token is invalid or was already used.",
             };
         }
+        // A Workspace family lives as long as it is refreshed: so does its key id.
+        const workspace = await this.getWorkspaceFamily(record.familyId);
+        if (workspace) {
+            await this.saveWorkspaceFamily(record.familyId, workspace);
+        }
         return {
             ok: true,
             accessToken,
@@ -385,6 +410,59 @@ export class KvOAuthStore {
             scope: record.scope,
             expiresIn: accessTtlSec(),
         };
+    }
+
+    /**
+     * Workspace add-on families (oauth/workspace.ts): the console key id behind
+     * one token family, kept while the family can still be refreshed.
+     */
+    async saveWorkspaceFamily(familyId: string, record: WorkspaceFamilyRecord): Promise<void> {
+        await this.kv.set(WORKSPACE_FAMILY_PREFIX + familyId, JSON.stringify(record), refreshTtlSec());
+    }
+
+    async getWorkspaceFamily(familyId: string): Promise<WorkspaceFamilyRecord | null> {
+        return readJson<WorkspaceFamilyRecord>(await this.kv.get(WORKSPACE_FAMILY_PREFIX + familyId));
+    }
+
+    async deleteWorkspaceFamily(familyId: string): Promise<void> {
+        await this.kv.del(WORKSPACE_FAMILY_PREFIX + familyId);
+    }
+
+    /**
+     * One live family per Google id token. The claim is atomic (a counter):
+     * true only for the first presentation until released.
+     */
+    async claimIdToken(token: string, ttlSec: number): Promise<boolean> {
+        return (await this.kv.increment(WORKSPACE_ID_TOKEN_PREFIX + sha256(token), ttlSec)) === 1;
+    }
+
+    async releaseIdToken(token: string): Promise<void> {
+        const hash = sha256(token);
+        await Promise.all([
+            this.kv.del(WORKSPACE_ID_TOKEN_PREFIX + hash),
+            this.kv.del(WORKSPACE_ID_TOKEN_FAMILY_PREFIX + hash),
+        ]);
+    }
+
+    async setIdTokenFamily(token: string, familyId: string, ttlSec: number): Promise<void> {
+        await this.kv.set(WORKSPACE_ID_TOKEN_FAMILY_PREFIX + sha256(token), familyId, ttlSec);
+    }
+
+    async getIdTokenFamily(token: string): Promise<string | null> {
+        return this.kv.get(WORKSPACE_ID_TOKEN_FAMILY_PREFIX + sha256(token));
+    }
+
+    /** A revoked token whose console key retirement is still unconfirmed. */
+    async savePendingRetire(token: string, record: PendingRetireRecord): Promise<void> {
+        await this.kv.set(WORKSPACE_PENDING_PREFIX + sha256(token), JSON.stringify(record), refreshTtlSec());
+    }
+
+    async getPendingRetire(token: string): Promise<PendingRetireRecord | null> {
+        return readJson<PendingRetireRecord>(await this.kv.get(WORKSPACE_PENDING_PREFIX + sha256(token)));
+    }
+
+    async deletePendingRetire(token: string): Promise<void> {
+        await this.kv.del(WORKSPACE_PENDING_PREFIX + sha256(token));
     }
 
     /** Key-value access for the HubSpot app (hubspot/http.ts): same backend, its own `desearch:hubspot:` keys. */
