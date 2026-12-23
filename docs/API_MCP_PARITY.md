@@ -1,6 +1,18 @@
 # Desearch API ↔ MCP parity
 
-Version 0.15.0 exposes 52 tools.
+npm `desearch-mcp-server@0.15.0` exposes 52 tools, every tool in this file. Since #127 the server registers a tool only on the addresses whose profile has it (`web-profile.ts`); a tool that is out is neither listed nor callable there:
+
+| Address | Profile | Tools without Agents | Agents tools (`agent-*`) |
+|---|---|---|---|
+| `/mcp` and stdio | `customer` (`STANDARD_PROFILE_TOOLS`): `search-api`, `search`, `fetch`, `extract`, the 8 `people-*` and the 7 `company-*` tools | 19 | 43 with a key or sign-in, when the agents service is set |
+| `/mcp/search` | `store`: the same 19 | 19 | never |
+| `/mcp/web` | `web` (`WEB_PROFILE_TOOLS`): `search-api`, `search`, `fetch`, `extract` | 4 | never |
+| `/mcp/x` | `x`: the 19 plus the 10 X read tools (`X_READ_TOOLS`, `x-links-search` included) | 29 | as `/mcp` |
+| `/mcp/social` | `social` (`SOCIAL_PROFILE_TOOLS`): 9 X read tools and `tiktok`, `facebook`, `instagram`, `youtube`, `reddit`, `threads` | 15 | never |
+| `/mcp/full` | `full` (`FULL_PROFILE_TOOLS`): the 19, the 15 social tools, the 12 `monitor-*` tools, `balance`, `web-search` | 48 | as `/mcp` |
+| `/mcp` and stdio with `DESEARCH_MCP_LEGACY_TOOLS=1` | `legacy`: every tool, as in npm 0.15.0 | 52 | as `/mcp` |
+
+The hosted server (`https://mcp.desearch.ai`) does not set `DESEARCH_MCP_LEGACY_TOOLS`. Counts checked with a keyless `tools/list` on each hosted address on 2026-12-23. The next npm release brings the `customer` list to stdio.
 
 The product rule is that every public Desearch API / SDK method is exposed as an MCP tool. This file is the inventory for that work. It tracks `desearch-js` **1.5.0** (current) against the MCP server. HTTP paths are the ones the SDK calls on `https://api.desearch.ai`.
 

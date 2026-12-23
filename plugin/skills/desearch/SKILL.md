@@ -1,11 +1,11 @@
 ---
 name: desearch
-description: Choose which Desearch MCP tool to call. Use when the task needs AI search, web search, a page as text or HTML, X posts, X trends, public TikTok, Facebook, or Instagram posts and profiles, YouTube videos, transcripts, comments and channels, Reddit posts and comment trees, Threads posts and profiles, finding people and creators on X, YouTube, LinkedIn, or TikTok, finding companies and their public contacts and leaders (or enriching domains you already have), or tracking mentions of a brand, a competitor, or a topic over time (Track mentions: a monitor that reruns a search on a schedule and keeps only new items).
+description: Choose which Desearch MCP tool to call. Use when the task needs web search, a page as text or HTML, X posts, X trends, public TikTok, Facebook, or Instagram posts and profiles, YouTube videos, transcripts, comments and channels, Reddit posts and comment trees, Threads posts and profiles, finding people and creators on X, YouTube, LinkedIn, or TikTok, finding companies and their public contacts and leaders (or enriching domains you already have), or tracking mentions of a brand, a competitor, or a topic over time (Track mentions: a monitor that reruns a search on a schedule and keeps only new items).
 ---
 
 # Desearch
 
-Version 0.15.0 exposes 52 tools.
+This plugin runs the npm package, and `desearch-mcp-server@0.15.0` exposes the 52 tools below. The next npm release lists only 19 of them on stdio: `search-api`, `search`, `fetch`, `extract`, and the People Search and Company Search tools (`people-*`, `company-*`); the others come back only when the server sets `DESEARCH_MCP_LEGACY_TOOLS=1`. Hosted `https://mcp.desearch.ai/mcp` already lists those 19 (plus the `agent-*` tools with a key), `/mcp/search` the same 19, and `/mcp/web` only `search-api`, `search`, `fetch` and `extract`.
 
 Pick one Desearch tool from this list. Do not call a tool that is not registered.
 
