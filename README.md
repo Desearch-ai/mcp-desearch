@@ -68,8 +68,6 @@ Tool count on the hosted server, from a keyless `tools/list`:
 - `https://mcp.desearch.ai/mcp/search`: the same 19 tools, never the Agents tools.
 - `https://mcp.desearch.ai/mcp/web`: 4 tools, `search-api`, `search`, `fetch` and `extract`.
 
-Other hosted addresses for the [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): `/mcp/x` (the 19 plus 10 X read tools, 29), `/mcp/social` (X and social reads only, 15) and `/mcp/full` (48, plus the Agents tools after sign-in or with a key). See [Tools on the hosted endpoint](#tools-on-the-hosted-endpoint).
-
 Self-hosted: the npm package `desearch-mcp-server@0.15.0` still lists the older 52 tools until the next release, which brings the 19-tool list to `/mcp` and stdio. On a server built from this repository, `DESEARCH_MCP_LEGACY_TOOLS=1` brings back the old tools on `/mcp` and stdio. In both cases the `agent-*` tools are added only when `DESEARCH_AGENTS_LINK_URL` and `DESEARCH_AGENTS_API_BASE` are set and the request carries a key.
 
 ## Tools
@@ -105,7 +103,7 @@ Lookup tools, including `search` and `fetch`, set `readOnlyHint: true`, `destruc
 
 ### Legacy tools (self-hosted with `DESEARCH_MCP_LEGACY_TOOLS=1`, or npm 0.15.0)
 
-Hosted `/mcp`, `/mcp/search` and `/mcp/web` do not list these tools and refuse them when called by name. On the hosted server, `/mcp/full` lists all of them except `ai-search`, `web-links-search`, `x-links-search` and `web-crawl`; `/mcp/x` adds the X read tools to the `/mcp` list; `/mcp/social` lists only the X read tools and the six social tools (see [Tools on the hosted endpoint](#tools-on-the-hosted-endpoint)).
+Hosted `/mcp`, `/mcp/search` and `/mcp/web` do not list these tools and refuse them when called by name. They are listed on a self-hosted server with `DESEARCH_MCP_LEGACY_TOOLS=1`, and by npm 0.15.0.
 
 -   **AI Search** (`ai-search`), deprecated: use `search-api` for web pages, or `x-search` for X posts. X (Twitter) posts and web (from the Desearch index) with relevant links and an optional AI summary, kept for existing users. Web results are capped at 20 per request. `tools` uses short source ids (`web`, `twitter`, `arxiv`, `wikipedia`, `hackernews`, `reddit`). Older labels such as `Web Search`, `ArXiv Search`, `Wikipedia Search`, `Hacker News Search`, and `Reddit Search` are still accepted and sent as the short id. `youtube` is not accepted. Default is `["web", "twitter"]`.
 -   **X Search** (`x-search`): Tweet search on X. Arguments: `query` (required), `count` (optional, 1–100, default 20), `sort` (optional, `Top` (default) or `Latest`), `cursor` (optional, `next_cursor` from the previous page). Optional filters: `user`, `start_date`, `end_date` (YYYY-MM-DD), `lang`, `verified`, `blue_verified`, `is_quote`, `is_video`, `is_image`, `min_retweets`, `min_replies`, `min_likes`.
@@ -163,7 +161,7 @@ The full SDK method → endpoint → MCP tool map is in [docs/API_MCP_PARITY.md]
 
 ### TikTok, Facebook, and Instagram
 
-These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. On the hosted server they are on `/mcp/social` or `/mcp/full`.
+These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. A self-hosted server lists them with `DESEARCH_MCP_LEGACY_TOOLS=1`, and so does npm 0.15.0.
 
 `tiktok`, `facebook`, and `instagram` each take an `action` that picks one public route, plus that route's arguments. A missing argument, or one the action does not take, is refused before any request, with a message that lists what the action takes:
 
@@ -197,7 +195,7 @@ The cursor is opaque: send it back unchanged, on the same action with the same t
 
 ### YouTube, Reddit, and Threads
 
-These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. On the hosted server they are on `/mcp/social` or `/mcp/full`.
+These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. A self-hosted server lists them with `DESEARCH_MCP_LEGACY_TOOLS=1`, and so does npm 0.15.0.
 
 `youtube`, `reddit`, and `threads` work the same way: `action` picks one public route, and the action's arguments are checked before any request. Each call is billed per request, including an empty page (prices at https://desearch.ai/pricing). A 422 is not charged. A 404 or a 5xx is not charged unless the data source already charged for the read; `provider_unavailable` is never charged. An unknown YouTube channel is a 404 billed one request, or two on `channel_videos`, where a channel with no videos is also billed two.
 
@@ -499,7 +497,7 @@ CSV and JSON Lines downloads (`GET /desearch/companies/tasks/{task_id}/export`) 
 
 ### Track mentions (Monitors API)
 
-These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. On the hosted server they are on `/mcp/full`.
+These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. A self-hosted server lists them with `DESEARCH_MCP_LEGACY_TOOLS=1`, and so does npm 0.15.0.
 
 Track mentions is the console's name for the Monitors API; the tools, their arguments, and the `/desearch/monitors` routes keep the monitor name. Use it to follow mentions of a brand, a competitor, or a topic. A monitor is a search that reruns on a schedule and returns only what is new since its last run. Each run searches its `sources` (`web`, `x`, `reddit`, `youtube`, `threads`, `tiktok`, `instagram`, `facebook`, `meta_ads`) inside a window that starts where the previous run ended, drops every item the monitor has already seen, and screens the new ones with an AI classifier: `relevant` (the item is about what the monitor watches), `new_info` (it reports something new rather than an evergreen page), and one yes/no question per `criteria` entry. `score` is the lowest of `relevant` and the criteria, times 100; an item is kept at `min_score` (default 60). Kept items are readable with `monitor-items` and `monitor-run`, and, with a webhook, POSTed to it.
 
@@ -846,12 +844,6 @@ Cursor, or any remote MCP client:
 
 `https://mcp.desearch.ai/mcp/web` is the same server, sign-in and key with Web Search and Extract only (`search-api`, `search`, `fetch`, `extract`). Its manifest, README and `.mcp.json` are in [plugin/claude-directory](plugin/claude-directory).
 
-`https://mcp.desearch.ai/mcp/x` is the same server, sign-in and key with everything `/mcp` lists plus the 10 X read tools: `x-search`, `x-links-search`, `x-posts-by-urls`, `x-post-by-id`, `x-posts-by-user`, `x-post-retweeters`, `x-user-posts`, `x-user-replies`, `x-post-replies`, `x-trends` (29 tools, plus the Agents tools after sign-in or with a key).
-
-`https://mcp.desearch.ai/mcp/social` is the same server, sign-in and key with X and social reads only (15 tools): the X read tools above except `x-links-search`, and `tiktok`, `facebook`, `instagram`, `youtube`, `reddit`, `threads`. It never lists the Agents tools.
-
-`https://mcp.desearch.ai/mcp/full` is the same server, sign-in and key with everything `/mcp` lists plus the 9 X read tools of `/mcp/social`, the six social tools, the 12 `monitor-*` tools, `balance` and `web-search` (48 tools, plus the 43 Agents tools after sign-in or with a key). It does not list `ai-search`, `web-links-search`, `x-links-search` or `web-crawl`. Web Search and Extract on `/mcp/full` do not refuse or drop X and social pages.
-
 ### Kiro IDE
 
 1. Create an API key in the [Desearch Console](https://console.desearch.ai/api-keys) and set `DESEARCH_API_KEY` in the environment that launches Kiro.
@@ -930,7 +922,7 @@ Environment variables for the host:
 | `DESEARCH_AGENTS_LINK_URL` | No | Turns on the agent tools, together with `DESEARCH_AGENTS_API_BASE`. The Desearch console function that links an account to its agents workspace. Must be `https`. |
 | `DESEARCH_AGENTS_API_BASE` | With the link URL | Base URL of the agents service API, including `/v1`. Must be `https`. Without both, the server registers no agent tools: `/mcp` and stdio list 19 tools (52 with `DESEARCH_MCP_LEGACY_TOOLS=1`, or on npm 0.15.0). |
 | `DESEARCH_AGENTS_CONNECT_PAGE_URL` | No | The Desearch console page that opens an account-connect link, for example `https://console.desearch.ai/accounts/connect`. Set: `agent-connect-link` returns a link to that page, which checks the link against the signed-in person's own workspace. Unset: LinkedIn, email, X and Telegram cannot be connected from the chat (the tool says so and gives no link); the agents service's own link is never handed out. |
-| `DESEARCH_MCP_LEGACY_TOOLS` | No | `1` or `true` brings back the old tool list on `/mcp` and stdio: the 52 tools of npm 0.15.0, including `ai-search`, `web-search`, the X, social and Monitors tools and `balance` (see [Legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150)). Off by default; the hosted server does not set it. `/mcp/search`, `/mcp/web`, `/mcp/x`, `/mcp/social` and `/mcp/full` do not follow it. |
+| `DESEARCH_MCP_LEGACY_TOOLS` | No | `1` or `true` brings back the old tool list on `/mcp` and stdio: the 52 tools of npm 0.15.0, including `ai-search`, `web-search`, the X, social and Monitors tools and `balance` (see [Legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150)). Off by default; the hosted server does not set it. `/mcp/search` and `/mcp/web` do not follow it. |
 | `DESEARCH_API_BASE` | No | Desearch API host. Default `https://api.desearch.ai`. Used by the key check and by every tool, both the routes the server calls directly (People Search, Company Search, Monitors, `search-api`, `people-search-export`, `balance`, and the social tools) and the tools built on `desearch-js` (`ai-search`, the X tools, `web-search`, the links searches, `search`, `fetch`, `extract`, and `web-crawl`), for example to test against a staging API. |
 | `OAUTH_REQUIRE_AUTH_ON_INITIALIZE` | No | Set to `true` to require a key or access token on `initialize`. Default is off, so keyless `initialize` stays public, except from Cursor and VS Code, which always get the 401 so they sign in before connecting. `tools/list` stays public either way. |
 
