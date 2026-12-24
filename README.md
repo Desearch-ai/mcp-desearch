@@ -197,7 +197,7 @@ The cursor is opaque: send it back unchanged, on the same action with the same t
 
 These are [legacy tools](#legacy-tools-self-hosted-with-desearch_mcp_legacy_tools1-or-npm-0150): hosted `/mcp` does not list them. A self-hosted server lists them with `DESEARCH_MCP_LEGACY_TOOLS=1`, and so does npm 0.15.0.
 
-`youtube`, `reddit`, and `threads` work the same way: `action` picks one public route, and the action's arguments are checked before any request. Each call is billed per request, including an empty page (prices at https://desearch.ai/pricing). A 422 is not charged. A 404 or a 5xx is not charged unless the data source already charged for the read; `provider_unavailable` is never charged. An unknown YouTube channel is a 404 billed one request, or two on `channel_videos`, where a channel with no videos is also billed two.
+`youtube`, `reddit`, and `threads` work the same way: `action` picks one public route, and the action's arguments are checked before any request. Each call is billed per request, including an empty page (prices at https://desearch.ai/pricing). A 422 is not charged. A 5xx is never charged. A 404 is not charged unless the data source already charged for the read; `provider_unavailable` is never charged. An unknown YouTube channel is a 404 billed one request, or two on `channel_videos`, where a channel with no videos is also billed two.
 
 | Tool | Actions that page (take `cursor`) | Single items | One page, no cursor |
 | --- | --- | --- | --- |
