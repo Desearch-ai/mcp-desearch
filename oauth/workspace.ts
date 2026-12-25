@@ -1,10 +1,11 @@
 /**
- * Google Workspace add-on sign-in (contract v0.2, sha256 265d2ef4, T-2987 / T-2988).
+ * Google Workspace add-on sign-in (contract v0.3, T-2987 / T-2988).
  *
  *   1. The add-on signs the person in with Google once (scopes
- *      script.external_request and openid) and, on its own server side, sends
- *      ScriptApp.getIdentityToken() to POST /token as an RFC 8693 token
- *      exchange.
+ *      script.external_request, openid and userinfo.email; without
+ *      userinfo.email the id token carries no email claims and is refused)
+ *      and, on its own server side, sends ScriptApp.getIdentityToken() to
+ *      POST /token as an RFC 8693 token exchange.
  *   2. This server is the only place that verifies that Google id token:
  *      signature (Google JWKS), issuer, expiry, age, the exact configured
  *      audience (never derived from a Marketplace ID), azp, email_verified.

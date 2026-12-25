@@ -1,5 +1,5 @@
 // Workspace add-on sign-in: Google id token exchange and family revocation
-// (contract v0.2, T-2987 / T-2988). Everything runs on loopback fixtures: a
+// (contract v0.3, T-2987 / T-2988). Everything runs on loopback fixtures: a
 // test JWKS instead of Google's, a fake console workspace-bind and a fake
 // Desearch API. No real Google token, key or account is used.
 import assert from "node:assert/strict";
@@ -315,6 +315,40 @@ test("exchange: each bad id token is refused with invalid_grant and nothing reac
         }
         assert.equal(consoleState.calls.length, 0);
         assertNoSecretsLogged(logs, Object.values(cases));
+    });
+});
+
+test("exchange: a token without email claims (openid scope only) is refused with reason email and makes no key", async () => {
+    // Shape of a real add-on token granted only openid and script.external_request:
+    // no azp, no email, no email_verified. The add-on must also grant userinfo.email.
+    await withServer(WORKSPACE_ENV, async (origin, logs) => {
+        const keysBefore = consoleState.keys.size;
+        const cases = {
+            "no email claims, no azp": idToken({ azp: undefined, email: undefined, email_verified: undefined }),
+            "no email claims": idToken({ email: undefined, email_verified: undefined }),
+            "email without email_verified": idToken({ azp: undefined, email_verified: undefined }),
+            "email_verified without email": idToken({ azp: undefined, email: undefined }),
+        };
+        for (const [name, token] of Object.entries(cases)) {
+            const before = logs.length;
+            const result = await exchange(origin, token);
+            assert.equal(result.status, 400, name);
+            assert.equal(result.body.error, "invalid_grant", name);
+            assert.equal(result.body.access_token, undefined, name);
+            assert.equal(logs.slice(before).some((line) => line.includes("status=400 error=email")), true, name);
+        }
+        assert.equal(consoleState.calls.length, 0);
+        assert.equal(consoleState.keys.size, keysBefore, "no workspace key is made");
+        assertNoSecretsLogged(logs, Object.values(cases));
+    });
+});
+
+test("exchange: a token with no azp claim but with verified email is accepted", async () => {
+    await withServer(WORKSPACE_ENV, async (origin) => {
+        const issued = await exchange(origin, idToken({ azp: undefined }));
+        assert.equal(issued.status, 200, JSON.stringify(issued.body));
+        assert.match(issued.body.access_token, /^dsoat_/);
+        assert.equal(consoleState.calls.length, 1);
     });
 });
 
