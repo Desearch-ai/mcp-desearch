@@ -30,6 +30,16 @@ import {
     type ClientRecord,
 } from "./store.js";
 import { checkDesearchApiKey } from "./validate-key.js";
+import {
+    ID_TOKEN_TYPE,
+    TOKEN_EXCHANGE_GRANT,
+    bindWorkspace,
+    logWorkspace,
+    retireWorkspaceKey,
+    verifyGoogleIdToken,
+    workspaceConfig,
+    type WorkspaceConfig,
+} from "./workspace.js";
 
 const MAX_STATE_LENGTH = 4096;
 const VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
@@ -565,7 +575,140 @@ export async function exchangeToken(request: Request): Promise<Response> {
     if (grant === "refresh_token") {
         return exchangeRefresh(request, form);
     }
+    if (grant === TOKEN_EXCHANGE_GRANT) {
+        const workspace = workspaceConfig();
+        if (workspace) {
+            return exchangeWorkspace(request, form, workspace);
+        }
+    }
     return oauthError(400, "unsupported_grant_type", "Supported grants are authorization_code and refresh_token.");
+}
+
+const WORKSPACE_DENIALS: Readonly<Record<string, string>> = {
+    no_authority: "This Google account has no Desearch access that allows a connection.",
+    account_mismatch:
+        "This Google account does not match the Desearch account for its email. Sign in to the Desearch console with Google once, then try again.",
+    ambiguous_company: "This Desearch account has no single active team to use.",
+};
+
+/**
+ * Workspace add-on sign-in (oauth/workspace.ts): a verified Google id token
+ * becomes one new token family whose console key never leaves this server.
+ */
+async function exchangeWorkspace(request: Request, form: URLSearchParams, config: WorkspaceConfig): Promise<Response> {
+    const limit = authorizeKeyRateLimitConfig();
+    const attempt = await takeIpRateLimit(request, "workspace-exchange", limit.limit, limit.windowSec);
+    if (!attempt.allowed) {
+        return tooManyJson(attempt.retryAfterSec, "Too many sign-in attempts from this address. Try again later.");
+    }
+    const subjectToken = form.get("subject_token") ?? "";
+    const clientId = form.get("client_id") ?? "";
+    const resource = form.get("resource");
+    if (!subjectToken || !clientId || form.get("subject_token_type") !== ID_TOKEN_TYPE) {
+        return oauthError(
+            400,
+            "invalid_request",
+            "subject_token, subject_token_type (id_token) and client_id are required."
+        );
+    }
+    if (form.has("actor_token")) {
+        return oauthError(400, "invalid_request", "actor_token is not supported.");
+    }
+    // client_id is public and not authentication; the id token's audience is the check.
+    if (clientId !== config.clientId) {
+        return oauthError(400, "unauthorized_client", "This client may not use this grant.");
+    }
+    if (resource && !resourcesMatch(resource, canonicalResource(request))) {
+        return oauthError(400, "invalid_target", "The requested resource does not match this server.");
+    }
+    const verified = await verifyGoogleIdToken(subjectToken, config);
+    if (!verified.ok) {
+        logWorkspace("exchange", `status=${verified.unavailable ? 503 : 400} error=${verified.reason}`);
+        if (verified.unavailable) {
+            return oauthError(503, "temporarily_unavailable", "Google sign-in could not be checked. Try again.");
+        }
+        return oauthError(400, "invalid_grant", "The Google sign-in could not be verified.");
+    }
+    const identity = verified.identity;
+    const store = await getOAuthStore();
+    const claimTtl = Math.max(60, identity.exp + 120 - Math.floor(Date.now() / 1000));
+    if (!(await store.claimIdToken(subjectToken, claimTtl))) {
+        // One live family per id token. Apps Script may hand back the same
+        // cached token after a logout, so a token whose family was revoked
+        // may start a new one; a token whose family is live may not.
+        const previous = await store.getIdTokenFamily(subjectToken);
+        if (!previous || !(await store.isFamilyRevoked(previous))) {
+            logWorkspace("exchange", "status=400 error=id_token_in_use");
+            return oauthError(400, "invalid_grant", "This Google sign-in was already used.");
+        }
+        await store.releaseIdToken(subjectToken);
+        if (!(await store.claimIdToken(subjectToken, claimTtl))) {
+            logWorkspace("exchange", "status=400 error=id_token_in_use");
+            return oauthError(400, "invalid_grant", "This Google sign-in was already used.");
+        }
+    }
+
+    const familyId = randomToken("", 16);
+    let bound = await bindWorkspace(config, identity, familyId);
+    if (bound.kind === "unavailable") {
+        // Same family: if the first answer was lost, the console answers a replay.
+        bound = await bindWorkspace(config, identity, familyId);
+    }
+    if (bound.kind === "denied") {
+        await store.releaseIdToken(subjectToken);
+        logWorkspace("exchange", `status=400 error=${bound.code}`);
+        return new Response(
+            JSON.stringify({
+                error: "invalid_grant",
+                error_description: WORKSPACE_DENIALS[bound.code],
+                desearch_error: bound.code,
+            }),
+            { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        );
+    }
+    if (bound.kind === "unavailable") {
+        await store.releaseIdToken(subjectToken);
+        logWorkspace("exchange", `status=503 error=console_${bound.code}`);
+        return oauthError(503, "temporarily_unavailable", "Desearch could not finish the sign-in. Try again.");
+    }
+    if (bound.apiKey === null) {
+        // A replay and this server never stored the key: retire it, issue nothing.
+        const retired = await retireWorkspaceKey(config, familyId, bound.keyId);
+        await store.releaseIdToken(subjectToken);
+        logWorkspace("exchange", `status=503 error=replay_without_key retired=${retired}`);
+        return oauthError(503, "temporarily_unavailable", "Desearch could not finish the sign-in. Try again.");
+    }
+    await store.saveWorkspaceFamily(familyId, { keyId: bound.keyId, clientId });
+    await store.setIdTokenFamily(subjectToken, familyId, claimTtl);
+    logWorkspace("exchange", "status=200");
+    return issueTokens(
+        clientId,
+        canonicalResource(request),
+        grantedScope(form.get("scope")),
+        store.sealApiKey(bound.apiKey),
+        familyId
+    );
+}
+
+/**
+ * Retire the console key of a revoked Workspace family. "none" for other
+ * clients' families. The family record stays until the console confirms, so
+ * a later attempt can retry.
+ */
+async function retireFamilyKey(familyId: string): Promise<"none" | "retired" | "incomplete"> {
+    const store = await getOAuthStore();
+    const family = await store.getWorkspaceFamily(familyId);
+    if (!family) {
+        return "none";
+    }
+    const config = workspaceConfig();
+    if (!config || !(await retireWorkspaceKey(config, familyId, family.keyId))) {
+        logWorkspace("revoke", "status=503 error=revocation_incomplete");
+        return "incomplete";
+    }
+    await store.deleteWorkspaceFamily(familyId);
+    logWorkspace("revoke", "status=200 retired=true");
+    return "retired";
 }
 
 async function exchangeCode(request: Request, form: URLSearchParams): Promise<Response> {
@@ -613,6 +756,10 @@ async function exchangeRefresh(request: Request, form: URLSearchParams): Promise
         presentedResource: resource,
     });
     if (!rotated.ok) {
+        if (rotated.revokedFamilyId) {
+            // A reused refresh token revoked its family: its console key goes too.
+            await retireFamilyKey(rotated.revokedFamilyId);
+        }
         return oauthError(400, rotated.error, rotated.description);
     }
     return tokenResponse(rotated.accessToken, rotated.refreshToken, rotated.scope, rotated.expiresIn);
@@ -660,6 +807,7 @@ export async function revokeToken(request: Request): Promise<Response> {
     } else {
         lookups.push(byAccess, byRefresh);
     }
+    let revokedFamily: string | null = null;
     for (const lookup of lookups) {
         const record = await lookup();
         if (!record) {
@@ -667,8 +815,29 @@ export async function revokeToken(request: Request): Promise<Response> {
         }
         if (record.clientId === clientId) {
             await store.revokeFamily(record.familyId);
+            revokedFamily = record.familyId;
         }
         break;
+    }
+    if (!revokedFamily) {
+        // A Workspace token revoked earlier whose key retirement was not confirmed: retry it.
+        const pending = await store.getPendingRetire(token);
+        if (pending && pending.clientId === clientId) {
+            revokedFamily = pending.familyId;
+        }
+    }
+    if (revokedFamily) {
+        const retired = await retireFamilyKey(revokedFamily);
+        if (retired === "incomplete") {
+            // The family stays revoked; only the console key is unconfirmed.
+            await store.savePendingRetire(token, { familyId: revokedFamily, clientId });
+            return oauthError(
+                503,
+                "revocation_incomplete",
+                "Signed out here, but Desearch could not confirm the connection key was removed. Try again later."
+            );
+        }
+        await store.deletePendingRetire(token);
     }
     return new Response(null, {
         status: 200,
