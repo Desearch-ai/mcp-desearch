@@ -13,6 +13,7 @@ const owners = [
 ];
 const [alpha, bravo, charlie] = owners;
 const accountKey = "test-account-wide";
+const zeroRetentionAccountKey = "test-zero-retention-account";
 const people = "/desearch/people";
 const companies = "/desearch/companies";
 const monitors = "/desearch/monitors";
@@ -31,11 +32,15 @@ async function fakeApi(t) {
         if (url.pathname === "/desearch/auth/retention-policy") {
             policySeen.push(key);
             assert.equal(raw, "");
-            const denied = (!owner && key !== accountKey) || revoked.has(key);
+            const known = Boolean(owner) || key === accountKey || key === zeroRetentionAccountKey;
+            const denied = !known || revoked.has(key);
+            const policyBody = denied
+                ? { detail: "Credential rejected" }
+                : key === zeroRetentionAccountKey
+                    ? { policy_version: 1, zero_retention: true, index_search: true, allowed_tools: ["search-api", "search"] }
+                    : { policy_version: 1, zero_retention: false, index_search: false };
             res.writeHead(denied ? 401 : 200, { "content-type": "application/json", "cache-control": "no-store" })
-                .end(JSON.stringify(denied
-                    ? { detail: "Credential rejected" }
-                    : { policy_version: 1, zero_retention: false, index_search: false }));
+                .end(JSON.stringify(policyBody));
             return;
         }
         seen.push({ key, method: req.method, path: url.pathname, query: url.searchParams, body, headers: req.headers });
@@ -44,11 +49,14 @@ async function fakeApi(t) {
             res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
         }
 
-        if ((!owner && key !== accountKey) || revoked.has(key)) {
+        if ((!owner && key !== accountKey && key !== zeroRetentionAccountKey) || revoked.has(key)) {
             return json(401, { detail: "Credential rejected" });
         }
         if (url.pathname === "/desearch/auth/key-scope") {
             return json(200, { key_scope: owner ? "isolated" : "account_wide" });
+        }
+        if (url.pathname === "/search") {
+            return json(200, { results: [{ url: "https://desearch.ai", title: "Desearch" }], cost_usd: 0.003 });
         }
         if (url.pathname === "/desearch/balance") {
             return key === accountKey
@@ -275,12 +283,36 @@ test("compiled MCP HTTP aliases and stdio keep API calls bound to their caller",
         assert.equal(denied.headers.get("location"), null);
         assert.equal((await denied.text()).includes(owner.key), false);
     }
+    const deniedZr = await authorize(zeroRetentionAccountKey);
+    assert.equal(deniedZr.status, 400);
+    assert.equal(deniedZr.headers.get("location"), null);
+    const deniedZrHtml = await deniedZr.text();
+    assert.match(deniedZrHtml, /Zero-retention/i);
+    assert.match(deniedZrHtml, /Authorization: Bearer/);
+    assert.equal(deniedZrHtml.includes(zeroRetentionAccountKey), false);
+
     const allowed = await authorize(accountKey);
     assert.equal(allowed.status, 302);
     const code = new URL(allowed.headers.get("location")).searchParams.get("code");
     assert.ok(code);
     assert.deepEqual(api.seen.slice(beforeOAuth).map(({ key, path }) => [key, path]),
-        [alpha.key, bravo.key, accountKey].map((key) => [key, "/desearch/auth/key-scope"]));
+        [alpha.key, bravo.key, zeroRetentionAccountKey, accountKey].map((key) => [key, "/desearch/auth/key-scope"]));
+
+    // Zero-retention account-wide key works via direct Authorization: Bearer on /mcp/web with Cache-Control: no-store.
+    const zrWebResponse = await handleMcpHttpRequest(new Request(`${origin}/mcp/web`, {
+        method: "POST",
+        headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: `Bearer ${zeroRetentionAccountKey}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "search-api", arguments: { query: "desearch" } } }),
+    }));
+    assert.equal(zrWebResponse.status, 200);
+    assert.equal(zrWebResponse.headers.get("cache-control"), "no-store");
+    assert.equal((await zrWebResponse.json()).result.isError, undefined);
+
+    const beforeZrExtract = api.seen.length;
+    const zrExtract = await http("/mcp/web", { authorization: `Bearer ${zeroRetentionAccountKey}` })("extract", { url: "https://desearch.ai" });
+    assert.equal(zrExtract.isError, true);
+    assert.match(resultText(zrExtract), /zero_retention_route_unavailable/);
+    assert.equal(api.seen.length, beforeZrExtract);
     const exchanged = await postForm("/token", {
         grant_type: "authorization_code",
         client_id,

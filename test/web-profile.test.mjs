@@ -766,3 +766,65 @@ test("full profile keeps X and social pages: extract, fetch and search neither r
         assert.deepEqual(search.structuredContent.results.map((r) => r.url), ["https://desearch.ai/", "https://x.com/a/status/1"]);
     });
 });
+
+test("HTTP: /mcp* responses carry Cache-Control: no-store and malformed JSON bodies never log query text to stderr", async () => {
+    const canary = "QUERY_CANARY_MUST_NEVER_APPEAR_IN_STDERR_9f3c";
+    const keyCanary = "dt_secret_canary_key_never_logged";
+    const server = await startHttpServer({ port: 0 });
+    const lines = [];
+    const originalError = console.error;
+    console.error = (...args) => lines.push(args.join(" "));
+    try {
+        const base = `http://127.0.0.1:${server.port}`;
+
+        for (const path of ["/mcp", "/mcp/web", "/mcp/search", "/mcp/x", "/mcp/social", "/mcp/full"]) {
+            const list = await fetch(`${base}${path}`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+            });
+            assert.equal(list.status, 200, path);
+            assert.equal(list.headers.get("cache-control"), "no-store", `${path} tools/list`);
+
+            const keyless = await fetch(`${base}${path}`, {
+                method: "POST",
+                headers: MCP_HEADERS,
+                body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search-api", arguments: { query: canary } } }),
+            });
+            assert.equal(keyless.status, 401, path);
+            assert.equal(keyless.headers.get("cache-control"), "no-store", `${path} 401`);
+
+            const methodNotAllowed = await fetch(`${base}${path}`, {
+                method: "GET",
+                headers: { "x-api-key": keyCanary },
+            });
+            assert.equal(methodNotAllowed.status, 405, path);
+            assert.equal(methodNotAllowed.headers.get("cache-control"), "no-store", `${path} 405`);
+        }
+
+        // Malformed JSON POST with a key reaches the Streamable HTTP transport parser and triggers transport.onerror.
+        const malformed = await fetch(`${base}/mcp/web`, {
+            method: "POST",
+            headers: { ...MCP_HEADERS, "x-api-key": keyCanary },
+            body: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search-api","arguments":{"query":"${canary}"`,
+        });
+        assert.ok(malformed.status >= 400 && malformed.status < 500, `malformed status ${malformed.status}`);
+        assert.equal(malformed.headers.get("cache-control"), "no-store");
+
+        // Static icons and OAuth discovery metadata keep their own cache headers.
+        const icon = await fetch(`${base}/icon-64.png`);
+        assert.equal(icon.status, 200);
+        assert.equal(icon.headers.get("cache-control"), "public, max-age=86400");
+        const meta = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+        assert.equal(meta.status, 200);
+        assert.equal(meta.headers.get("cache-control"), "public, max-age=300");
+
+        for (const line of lines) {
+            assert.equal(line.includes(canary), false, `stderr leaked query canary: ${line}`);
+            assert.equal(line.includes(keyCanary), false, `stderr leaked key canary: ${line}`);
+        }
+    } finally {
+        console.error = originalError;
+        await server.close();
+    }
+});

@@ -30,6 +30,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-    console.error(`Server error: ${error instanceof Error ? error.message : String(error)}`);
+    const code =
+        error && typeof error === "object" && "code" in error && (typeof error.code === "string" || typeof error.code === "number")
+            ? ` (${error.code})`
+            : "";
+    const name = error instanceof Error && error.name ? error.name : "UnknownError";
+    console.error(`Server error: ${name}${code}`);
     process.exit(1);
 });

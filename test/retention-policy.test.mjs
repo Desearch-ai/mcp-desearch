@@ -131,3 +131,232 @@ test("the writer gates raw-key tools before handing content to REST or direct Ag
         await mock.close();
     }
 });
+
+test("policy-driven allowed_tools admits configured tools across profiles and blocks disallowed tools and summaries", async () => {
+    const previous = getGlobalDispatcher();
+    const mock = new MockAgent();
+    mock.disableNetConnect();
+    setGlobalDispatcher(mock);
+    const pool = mock.get(API);
+    const header = { headers: { "content-type": "application/json", "cache-control": "no-store" } };
+    const seen = [];
+    let directCalls = 0;
+    const spyAgents = new Proxy({}, {
+        get() {
+            return async () => {
+                directCalls += 1;
+                return {};
+            };
+        },
+    });
+    function replyPolicy(body) {
+        pool.intercept({ path: probe, method: "GET", headers: { authorization: credential } })
+            .reply(200, body, header);
+    }
+    async function withProfile(profile, agents, fn) {
+        const server = createDesearchMcpServer(credential, undefined, undefined, undefined, undefined, agents, undefined, profile);
+        const client = new Client({ name: `retention-${profile}`, version: "1" });
+        const [ct, st] = InMemoryTransport.createLinkedPair();
+        await Promise.all([client.connect(ct), server.connect(st)]);
+        try {
+            await fn((name, args = {}) => client.callTool({ name, arguments: args }));
+        } finally {
+            await client.close();
+            await server.close();
+        }
+    }
+
+    try {
+        // /mcp/web: allowed_tools admits search-api (without summary) and search, blocks extract/fetch and summary: true unless summary_allowed: true
+        const webPolicy = { policy_version: 1, zero_retention: true, index_search: true, allowed_tools: ["search-api", "search"] };
+        await withProfile("web", null, async (call) => {
+            replyPolicy(webPolicy);
+            pool.intercept({ path: "/search", method: "POST", headers: { authorization: credential } })
+                .reply(200, (req) => {
+                    seen.push(["POST", "/search", JSON.parse(req.body).query]);
+                    return { results: [{ url: "https://desearch.ai", title: "Desearch" }], cost_usd: 0.003 };
+                }, header);
+            assert.equal((await call("search-api", { query: canary })).isError, undefined);
+
+            replyPolicy(webPolicy);
+            const blockedSummary = await call("search-api", { query: canary, summary: true });
+            assert.equal(blockedSummary.isError, true);
+            assert.match(text(blockedSummary), /zero_retention_route_unavailable/);
+
+            replyPolicy({ ...webPolicy, summary_allowed: true });
+            pool.intercept({ path: "/search", method: "POST", headers: { authorization: credential } })
+                .reply(200, (req) => {
+                    seen.push(["POST", "/search", JSON.parse(req.body).summary]);
+                    return { summary: { text: "ok", citations: [] }, results: [] };
+                }, header);
+            assert.equal((await call("search-api", { query: canary, summary: true })).isError, undefined);
+
+            replyPolicy(webPolicy);
+            pool.intercept({ path: (p) => p.startsWith("/web?"), method: "GET", headers: { authorization: credential } })
+                .reply(200, () => {
+                    seen.push(["GET", "/web"]);
+                    return { data: [{ title: "Desearch", link: "https://desearch.ai" }] };
+                }, header);
+            assert.equal((await call("search", { query: canary })).isError, undefined);
+
+            for (const [name, args] of [["extract", { url: "https://desearch.ai" }], ["fetch", { id: "https://desearch.ai" }]]) {
+                replyPolicy(webPolicy);
+                const blocked = await call(name, args);
+                assert.equal(blocked.isError, true, name);
+                assert.match(text(blocked), /zero_retention_route_unavailable/, name);
+            }
+        });
+
+        // /mcp/social: allowed_tools admits X + social tools and blocks unlisted social tools
+        const socialPolicy = { policy_version: 1, zero_retention: true, index_search: false, allowed_tools: ["x-search", "tiktok"] };
+        await withProfile("social", null, async (call) => {
+            replyPolicy(socialPolicy);
+            pool.intercept({ path: (p) => p.startsWith("/twitter?"), method: "GET", headers: { authorization: credential } })
+                .reply(200, () => {
+                    seen.push(["GET", "/twitter"]);
+                    return [{ id: "1", text: "hi" }];
+                }, header);
+            assert.equal((await call("x-search", { query: canary })).isError, undefined);
+
+            replyPolicy(socialPolicy);
+            pool.intercept({ path: "/desearch/tiktok/search", method: "POST", headers: { authorization: credential } })
+                .reply(200, () => {
+                    seen.push(["POST", "/desearch/tiktok/search"]);
+                    return [];
+                }, header);
+            assert.equal((await call("tiktok", { action: "search", query: canary })).isError, undefined);
+
+            replyPolicy(socialPolicy);
+            const blockedSocial = await call("instagram", { action: "search", query: canary });
+            assert.equal(blockedSocial.isError, true);
+            assert.match(text(blockedSocial), /zero_retention_route_unavailable/);
+        });
+
+        // /mcp (customer) with Agents: blocks people-search, company-search, extract, and agent-*
+        await withProfile("customer", spyAgents, async (call) => {
+            for (const [name, args] of [
+                ["people-search", { platform: "x", query: canary }],
+                ["company-search", { query: canary }],
+                ["extract", { url: "https://desearch.ai" }],
+                ["agent-contacts", {}],
+            ]) {
+                replyPolicy(webPolicy);
+                const blocked = await call(name, args);
+                assert.equal(blocked.isError, true, name);
+                assert.match(text(blocked), /zero_retention_route_unavailable/, name);
+            }
+        });
+
+        // /mcp/full: balance + allowed tools work, monitor-* and unlisted tools blocked
+        const fullPolicy = { policy_version: 1, zero_retention: true, index_search: true, allowed_tools: ["balance", "search-api"] };
+        await withProfile("full", spyAgents, async (call) => {
+            replyPolicy(fullPolicy);
+            pool.intercept({ path: "/desearch/balance", method: "GET", headers: { authorization: credential } })
+                .reply(200, () => {
+                    seen.push(["GET", "/desearch/balance"]);
+                    return { balance_usd: 12, currency: "USD" };
+                }, header);
+            assert.equal((await call("balance")).isError, undefined);
+
+            for (const [name, args] of [
+                ["monitor-list", {}],
+                ["web-search", { query: canary }],
+                ["agent-contacts", {}],
+            ]) {
+                replyPolicy(fullPolicy);
+                const blocked = await call(name, args);
+                assert.equal(blocked.isError, true, name);
+                assert.match(text(blocked), /zero_retention_route_unavailable/, name);
+            }
+        });
+
+        assert.equal(directCalls, 0);
+        assert.deepEqual(seen, [
+            ["POST", "/search", canary],
+            ["POST", "/search", true],
+            ["GET", "/web"],
+            ["GET", "/twitter"],
+            ["POST", "/desearch/tiktok/search"],
+            ["GET", "/desearch/balance"],
+        ]);
+        mock.assertNoPendingInterceptors();
+    } finally {
+        setGlobalDispatcher(previous);
+        await mock.close();
+    }
+});
+
+test("malformed allowed_tools and summary_allowed fail closed with HTTP 503", async () => {
+    const previous = getGlobalDispatcher();
+    const mock = new MockAgent();
+    mock.disableNetConnect();
+    setGlobalDispatcher(mock);
+    const pool = mock.get(API);
+    const header = { headers: { "content-type": "application/json", "cache-control": "no-store" } };
+    const server = createDesearchMcpServer(credential, undefined, undefined, undefined, undefined, null, undefined, "web");
+    const client = new Client({ name: "retention-malformed", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    try {
+        await Promise.all([client.connect(ct), server.connect(st)]);
+        for (const bad of [
+            { ...privatePolicy, allowed_tools: "search-api" },
+            { ...privatePolicy, allowed_tools: null },
+            { ...privatePolicy, allowed_tools: { "search-api": true } },
+            { ...privatePolicy, allowed_tools: ["search-api", 42] },
+            { ...privatePolicy, allowed_tools: ["search-api", ""] },
+            { ...privatePolicy, allowed_tools: ["search-api", "   "] },
+            { ...privatePolicy, allowed_tools: [" search-api "] },
+            { ...privatePolicy, allowed_tools: ["search-api"], summary_allowed: "true" },
+            { ...privatePolicy, allowed_tools: ["search-api"], summary_allowed: 1 },
+            { ...privatePolicy, allowed_tools: ["search-api"], summary_allowed: null },
+            { policy_version: 1, zero_retention: false, index_search: false, allowed_tools: "bad" },
+        ]) {
+            pool.intercept({ path: probe, method: "GET", headers: { authorization: credential } })
+                .reply(200, bad, header);
+            const result = await client.callTool({ name: "search-api", arguments: { query: canary } });
+            assert.equal(result.isError, true, JSON.stringify(bad));
+            assert.match(text(result), /HTTP 503/, JSON.stringify(bad));
+        }
+        mock.assertNoPendingInterceptors();
+    } finally {
+        await client.close();
+        await server.close();
+        setGlobalDispatcher(previous);
+        await mock.close();
+    }
+});
+
+test("desearch-api sends cache: no-store and redirect: error and refuses HTTP redirects fail-closed", async () => {
+    const previous = getGlobalDispatcher();
+    const mock = new MockAgent();
+    mock.disableNetConnect();
+    setGlobalDispatcher(mock);
+    const pool = mock.get(API);
+    const { createDesearchApi } = await import("../build/desearch-api.js");
+    try {
+        const seenInit = [];
+        const spyApi = createDesearchApi(credential, API, async (_url, init) => {
+            seenInit.push(init);
+            return new Response(JSON.stringify({ results: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+            });
+        });
+        await spyApi("POST", "/search", { body: { query: canary } });
+        assert.equal(seenInit.length, 1);
+        assert.equal(seenInit[0].cache, "no-store");
+        assert.equal(seenInit[0].redirect, "error");
+
+        pool.intercept({ path: "/search", method: "POST", headers: { authorization: credential } })
+            .reply(302, "", { headers: { location: "https://redirect.example.test/steal" } });
+        const api = createDesearchApi(credential, API);
+        await assert.rejects(
+            () => api("POST", "/search", { body: { query: canary } }),
+            /Unexpected Error:/
+        );
+        mock.assertNoPendingInterceptors();
+    } finally {
+        setGlobalDispatcher(previous);
+        await mock.close();
+    }
+});
