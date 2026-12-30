@@ -112,11 +112,35 @@ function isHealthPath(pathname: string): boolean {
     return pathname === "/" || pathname === "/health" || pathname === "/api/health";
 }
 
+function safeErrorName(error: unknown): string {
+    if (error instanceof Error) {
+        const code =
+            "code" in error && (typeof error.code === "string" || typeof error.code === "number")
+                ? ` (${error.code})`
+                : "";
+        return `${error.name || "Error"}${code}`;
+    }
+    return "UnknownError";
+}
+
 function withCors(response: Response): Response {
     const headers = new Headers(response.headers);
     for (const [key, value] of Object.entries(CORS_HEADERS)) {
         headers.set(key, value);
     }
+    return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+    });
+}
+
+function withMcpHeaders(response: Response): Response {
+    const headers = new Headers(response.headers);
+    for (const [key, value] of Object.entries(CORS_HEADERS)) {
+        headers.set(key, value);
+    }
+    headers.set("Cache-Control", "no-store");
     return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -531,22 +555,22 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
 
     const credential = await resolveRequestCredential(request);
     if (credential.kind === "unavailable") {
-        return withCors(jsonRpcError(500, -32603, "Authorization storage is unavailable."));
+        return withMcpHeaders(jsonRpcError(500, -32603, "Authorization storage is unavailable."));
     }
 
     if (credential.kind === "anonymous" && isBrowserPageView(request)) {
-        return withCors(docsRedirect());
+        return withMcpHeaders(docsRedirect());
     }
 
     if (request.method === "GET" || request.method === "DELETE") {
         if (credential.kind !== "key") {
-            return withCors(unauthorized(request, credential.kind === "unauthorized"));
+            return withMcpHeaders(unauthorized(request, credential.kind === "unauthorized"));
         }
-        return withCors(jsonRpcError(405, -32000, "Method not allowed. This server is stateless; use POST.", { Allow: "POST" }));
+        return withMcpHeaders(jsonRpcError(405, -32000, "Method not allowed. This server is stateless; use POST.", { Allow: "POST" }));
     }
 
     if (request.method !== "POST") {
-        return withCors(jsonRpcError(405, -32000, "Method not allowed.", { Allow: "POST" }));
+        return withMcpHeaders(jsonRpcError(405, -32000, "Method not allowed.", { Allow: "POST" }));
     }
 
     let apiKey: string;
@@ -554,11 +578,11 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         apiKey = credential.apiKey;
     } else if (credential.kind === "unauthorized") {
         const raw = await request.text();
-        return withCors(authFailure(request, raw, true));
+        return withMcpHeaders(authFailure(request, raw, true));
     } else {
         const raw = await request.text();
         if (!isKeylessDiscovery(raw)) {
-            return withCors(authFailure(request, raw, false));
+            return withMcpHeaders(authFailure(request, raw, false));
         }
         request = requestWithJsonBody(request, raw);
         apiKey = "";
@@ -571,18 +595,16 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
         enableJsonResponse: true,
     });
     transport.onerror = (error) => {
-        console.error(`MCP HTTP error: ${error.message}`);
+        console.error(`MCP HTTP error: ${safeErrorName(error)}`);
     };
 
     try {
         await server.connect(transport);
         const response = await transport.handleRequest(request);
-        return withCors(response);
+        return withMcpHeaders(response);
     } catch (error) {
-        console.error(
-            `MCP HTTP handler error: ${error instanceof Error ? error.message : String(error)}`
-        );
-        return withCors(jsonRpcError(500, -32603, "Internal server error"));
+        console.error(`MCP HTTP handler error: ${safeErrorName(error)}`);
+        return withMcpHeaders(jsonRpcError(500, -32603, "Internal server error"));
     } finally {
         await transport.close().catch(() => undefined);
         await server.close().catch(() => undefined);
@@ -659,11 +681,9 @@ export function startHttpServer(options: HttpListenOptions = {}): Promise<Runnin
             const response = await handleMcpHttpRequest(request);
             await writeWebResponse(res, response, request.method);
         } catch (error) {
-            console.error(
-                `HTTP server error: ${error instanceof Error ? error.message : String(error)}`
-            );
+            console.error(`HTTP server error: ${safeErrorName(error)}`);
             if (!res.headersSent) {
-                res.writeHead(500, { "Content-Type": "application/json" });
+                res.writeHead(500, { "Content-Type": "application/json", "Cache-Control": "no-store" });
                 res.end(
                     JSON.stringify({
                         jsonrpc: "2.0",

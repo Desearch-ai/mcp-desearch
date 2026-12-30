@@ -1297,10 +1297,14 @@ function registerGuardedTool(
         if (policy.kind === "unavailable") {
             return fail("Desearch", "HTTP 503: Credential authority unavailable");
         }
-        if (policy.kind === "zero-retention" && name !== "balance" && !(
-            name === "search-api" && policy.indexSearch && (args.summary === undefined || args.summary === false)
-        )) {
-            return fail("Desearch", "HTTP 403: This tool is unavailable for zero-retention keys (error_code: zero_retention_route_unavailable)");
+        if (policy.kind === "zero-retention") {
+            const summaryRequested = Boolean(args?.summary);
+            const allowed = policy.allowedTools !== undefined
+                ? policy.allowedTools.includes(name) && (name !== "search-api" || !summaryRequested || policy.summaryAllowed === true)
+                : name === "balance" || (name === "search-api" && policy.indexSearch && !summaryRequested);
+            if (!allowed) {
+                return fail("Desearch", "HTTP 403: This tool is unavailable for zero-retention keys (error_code: zero_retention_route_unavailable)");
+            }
         }
         const { result, cost } = await withCostMeter(() => handler(args));
         if (Object.keys(cost).length === 0) {

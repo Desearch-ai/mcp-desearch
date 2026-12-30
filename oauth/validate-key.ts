@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hasNoStoreCacheControl, parseRetentionPolicy } from "../retention-policy.js";
 
 export interface KeyCheckOk {
     ok: true;
@@ -16,6 +17,11 @@ const REJECTED: KeyCheckFail = {
     ok: false,
     reason: "rejected",
     message: "That API key was rejected. Use an account-wide key from the Desearch console.",
+};
+const ZERO_RETENTION_REJECTED: KeyCheckFail = {
+    ok: false,
+    reason: "rejected",
+    message: "Zero-retention API keys cannot be used with OAuth sign-in. Pass your key directly in the Authorization: Bearer <key> header.",
 };
 const UNAVAILABLE: KeyCheckFail = {
     ok: false,
@@ -46,7 +52,8 @@ export function setApiKeyCheckerForTests(checker: ((apiKey: string) => Promise<K
 
 /**
  * Pasted-key setup creates a durable OAuth or HubSpot credential. Require a
- * verified account-wide decision from the Public API.
+ * verified account-wide decision from the Public API, and refuse zero-retention
+ * keys so they are never persisted in OAuth storage.
  */
 export async function validateDesearchApiKey(
     apiKey: string,
@@ -94,9 +101,37 @@ export async function validateDesearchApiKey(
             return UNAVAILABLE;
         }
         const identity: { key_scope?: unknown } | null = await response.json();
-        if (identity?.key_scope === "account_wide") return { ok: true };
         if (identity?.key_scope === "isolated") return REJECTED;
-        return UNAVAILABLE;
+        if (identity?.key_scope !== "account_wide") return UNAVAILABLE;
+
+        const policyResponse = await fetchImpl(`${base}/desearch/auth/retention-policy`, {
+            method: "GET",
+            headers: {
+                Authorization: trimmed,
+                Accept: "application/json",
+                "Cache-Control": "no-store",
+            },
+            cache: "no-store",
+            redirect: "error",
+            signal: controller.signal,
+        });
+        if (policyResponse.status === 404 && process.env.RETENTION_AUTHORITY_REQUIRED !== "1") {
+            await policyResponse.body?.cancel().catch(() => undefined);
+            return { ok: true };
+        }
+        if (policyResponse.status !== 200) {
+            await policyResponse.body?.cancel().catch(() => undefined);
+            if (policyResponse.status === 401 || policyResponse.status === 403) return REJECTED;
+            console.warn(`Desearch retention policy check returned unexpected HTTP ${policyResponse.status}`);
+            return UNAVAILABLE;
+        }
+        if (!hasNoStoreCacheControl(policyResponse.headers)) {
+            await policyResponse.body?.cancel().catch(() => undefined);
+            return UNAVAILABLE;
+        }
+        const policy = parseRetentionPolicy(await policyResponse.json());
+        if (policy.kind === "zero-retention") return ZERO_RETENTION_REJECTED;
+        return policy.kind === "standard" ? { ok: true } : UNAVAILABLE;
     } catch {
         return UNAVAILABLE;
     } finally {

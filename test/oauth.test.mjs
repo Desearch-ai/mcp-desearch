@@ -646,6 +646,12 @@ test("pasted-key validation requires an explicit account-wide decision and never
             calls.push({ url: String(url), authorization });
             assert.equal(init.redirect, "error");
             assert.equal(init.cache, "no-store");
+            if (String(url).endsWith("/retention-policy")) {
+                return new Response(
+                    JSON.stringify({ policy_version: 1, zero_retention: false, index_search: false }),
+                    { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } }
+                );
+            }
             const [status, body] = String(url).includes("/twitter/trends")
                 ? [422, {}]
                 : replies.get(authorization);
@@ -666,6 +672,9 @@ test("pasted-key validation requires an explicit account-wide decision and never
         }
         assert.deepEqual(calls, [...replies.keys()].flatMap((authorization) => [
             { url: "https://api.example.test/desearch/auth/key-scope", authorization },
+            ...(authorization === "synthetic-account"
+                ? [{ url: "https://api.example.test/desearch/auth/retention-policy", authorization }]
+                : []),
             ...(authorization === "synthetic-missing-endpoint"
                 ? [{ url: "https://api.example.test/twitter/trends?woeid=1&count=1", authorization }]
                 : []),
@@ -2732,7 +2741,13 @@ test("key scope coalesces concurrent checks, separates keys and expires or inval
     const calls = [];
     t.mock.method(Date, "now", () => now);
     let now = 10000;
-    globalThis.fetch = async (_, request) => {
+    globalThis.fetch = async (url, request) => {
+        if (String(url).endsWith("/retention-policy")) {
+            return Response.json(
+                { policy_version: 1, zero_retention: false, index_search: false },
+                { headers: { "cache-control": "no-store" } }
+            );
+        }
         calls.push(request.headers.Authorization);
         return Response.json({ key_scope: "account_wide" });
     };
@@ -2795,7 +2810,13 @@ test("the key-scope cache evicts expired entries before unexpired entries at cap
     const earlier = new Promise(resolve => { completeEarlierCheck = resolve; });
     const fetched = [];
     t.mock.method(Date, "now", () => now);
-    globalThis.fetch = async (_, request) => {
+    globalThis.fetch = async (url, request) => {
+        if (String(url).endsWith("/retention-policy")) {
+            return Response.json(
+                { policy_version: 1, zero_retention: false, index_search: false },
+                { headers: { "cache-control": "no-store" } }
+            );
+        }
         const key = request.headers.Authorization;
         fetched.push(key);
         if (key === "capacity-fixture-earlier") await earlier;
@@ -2815,4 +2836,47 @@ test("the key-scope cache evicts expired entries before unexpired entries at cap
         globalThis.fetch = previous;
         for (const key of [...keys, "capacity-fixture-earlier", "capacity-fixture-overflow"]) invalidateKeyScope(key);
     }
+});
+
+test("OAuth key validation rejects zero-retention account-wide keys and fails closed on retention policy errors", async () => {
+    const noStore = { "content-type": "application/json", "cache-control": "no-store" };
+    const makeFetch = (policyStatus, policyBody, policyHeaders = noStore) => async (url, init) => {
+        assert.equal(init.redirect, "error");
+        assert.equal(init.cache, "no-store");
+        if (String(url).endsWith("/key-scope")) {
+            return new Response(JSON.stringify({ key_scope: "account_wide" }), { status: 200 });
+        }
+        assert.ok(String(url).endsWith("/retention-policy"), String(url));
+        return new Response(JSON.stringify(policyBody), { status: policyStatus, headers: policyHeaders });
+    };
+
+    const rejected = await validateDesearchApiKey(
+        "zr-account-key",
+        makeFetch(200, { policy_version: 1, zero_retention: true, index_search: true })
+    );
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.reason, "rejected");
+    assert.match(rejected.message, /Zero-retention/i);
+    assert.match(rejected.message, /Authorization: Bearer/);
+    assert.equal(rejected.message.includes("zr-account-key"), false);
+
+    // Pre-cutover 404 passes when RETENTION_AUTHORITY_REQUIRED is unset, fails closed when set to 1.
+    const previous = process.env.RETENTION_AUTHORITY_REQUIRED;
+    try {
+        delete process.env.RETENTION_AUTHORITY_REQUIRED;
+        assert.deepEqual(await validateDesearchApiKey("legacy-zr-check", makeFetch(404, {})), { ok: true });
+        process.env.RETENTION_AUTHORITY_REQUIRED = "1";
+        assert.equal((await validateDesearchApiKey("legacy-zr-check", makeFetch(404, {}))).reason, "unavailable");
+    } finally {
+        restoreEnv("RETENTION_AUTHORITY_REQUIRED", previous);
+    }
+
+    // Missing Cache-Control: no-store, 503, and malformed policy all fail closed.
+    assert.equal(
+        (await validateDesearchApiKey("no-header-key", makeFetch(200, { policy_version: 1, zero_retention: false, index_search: false }, { "content-type": "application/json" }))).reason,
+        "unavailable"
+    );
+    assert.equal((await validateDesearchApiKey("down-key", makeFetch(503, { detail: "down" }))).reason, "unavailable");
+    assert.equal((await validateDesearchApiKey("bad-policy-key", makeFetch(200, { policy_version: 1, zero_retention: false, index_search: true }))).reason, "unavailable");
+    assert.equal((await validateDesearchApiKey("revoked-mid-check", makeFetch(401, { detail: "revoked" }))).reason, "rejected");
 });

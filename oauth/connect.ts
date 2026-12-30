@@ -238,6 +238,9 @@ export async function completeConnect(request: Request): Promise<Response> {
     if (!REQUEST_ID_PATTERN.test(requestId) || (decision !== "allow" && decision !== "deny")) {
         return json(400, { error: "invalid_request" });
     }
+    if (decision === "allow" && body.zero_retention === true) {
+        return json(400, { error: "zero_retention_not_allowed" });
+    }
     if (decision === "allow" && !API_KEY_PATTERN.test(apiKey)) {
         return json(400, { error: "invalid_request" });
     }

@@ -77,7 +77,11 @@ export function withQuery(path: string, params: Record<string, QueryValue>): str
     return qs ? `${path}?${qs}` : path;
 }
 
-export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API_BASE_URL): DesearchApi {
+export function createDesearchApi(
+    apiKey: string,
+    baseUrl: string = DESEARCH_API_BASE_URL,
+    fetchImpl: typeof fetch = fetch
+): DesearchApi {
     return async (method, path, options = {}) => {
         const headers: Record<string, string> = { Authorization: apiKey };
         if (options.idempotencyKey) {
@@ -90,10 +94,12 @@ export function createDesearchApi(apiKey: string, baseUrl: string = DESEARCH_API
         let response;
         let text;
         try {
-            response = await fetch(url, {
+            response = await fetchImpl(url, {
                 method,
                 headers,
                 body: options.body ? JSON.stringify(options.body) : undefined,
+                cache: "no-store",
+                redirect: "error",
             });
             text = await response.text();
         } catch (error) {

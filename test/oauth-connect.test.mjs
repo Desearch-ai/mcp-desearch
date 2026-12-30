@@ -424,6 +424,9 @@ test("the server-to-server calls need the shared secret and take one decision", 
         assert.equal(viaQuery.status, 405);
 
         assert.equal((await complete(origin, { ...allow, api_key: "has spaces in it, not a key" })).status, 400);
+        const zrComplete = await complete(origin, { ...allow, zero_retention: true });
+        assert.equal(zrComplete.status, 400);
+        assert.equal((await zrComplete.json()).error, "zero_retention_not_allowed");
         assert.equal((await complete(origin, { request_id: requestId, decision: "allow" })).status, 400);
         assert.equal((await complete(origin, { ...allow, decision: "maybe" })).status, 400);
         assert.equal((await complete(origin, { ...allow, request_id: "dscr_" + "x".repeat(43) })).status, 404);
